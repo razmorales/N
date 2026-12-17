@@ -1,5 +1,8 @@
 """Coordinación acotada: preparar → revisar tareas → ejecutar → reunir resultados."""
 import json,threading,uuid
+from contextlib import nullcontext
+from dataclasses import replace
+from n_core.activity import Tracker
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from n_core.router import Cancelled,Unavailable,redact
 
@@ -34,18 +37,33 @@ class Coordinator:
             job['workspace']=str(workspace.root)
         job['status']='Trabajando';self.store.save(job)
         pending=[task for task in job['tasks'] if task['status']!='Completada']
+        tracker=Tracker(job,self.emit)
+        for task in pending:tracker.record(task['id'],'En espera','Esperando un puesto libre del equipo.')
         def task_run(task):
             if cancel.is_set():return task['id'],'Detenida','','',[]
             self.emit('task',(task['id'],'Trabajando'))
+            def progress(state,detail,model=None):tracker.record(task['id'],state,detail,model)
+            def approve_task(proposal,token):
+                proposal=replace(proposal,agent_id=task['id'],agent_name=task['role'],job_id=job['id'])
+                progress('Esperando autorización',proposal.title)
+                accepted=bool(approve and approve(proposal,token))
+                if token.is_set():progress('Deteniendo','La acción no se iniciará.');return False
+                if accepted:progress('Ejecutando prueba' if proposal.kind=='run' else 'Escribiendo archivo',proposal.title)
+                else:progress('Rechazada',proposal.title)
+                return accepted
+            observer=getattr(self.router,'observe_routes',None)
+            context='Objetivo:\n'+job['goal']+'\n\nTu encargo:\n'+task['task']
             try:
-                context='Objetivo:\n'+job['goal']+'\n\nTu encargo:\n'+task['task']
-                if workspace:
-                    from n_core.tool_agent import ToolAgent
-                    runner=ToolAgent(self.router,workspace,approve,lambda text:self.emit('status',task['role']+': '+text))
-                    answer,model,actions,completed=runner.run(SYSTEM+'\nTu rol: '+task['role'],context,cancel)
-                    return task['id'],'Completada' if completed else 'Revisar',answer,model,actions
-                answer,model=self.router.complete([{'role':'system','content':SYSTEM+'\nTu rol: '+task['role']+'. Cumple tu encargo en menos de 700 palabras y señala limitaciones.'},{'role':'user','content':context}],cancel)
-                return task['id'],'Completada',answer,model,[]
+                progress('Consultando modelo','Preparando el primer paso del encargo.')
+                with observer(lambda model:progress('Consultando modelo','Esperando respuesta gratuita.',model)) if observer else nullcontext():
+                    if workspace:
+                        from n_core.tool_agent import ToolAgent
+                        runner=ToolAgent(self.router,workspace,approve_task,progress=progress)
+                        answer,model,actions,completed=runner.run(SYSTEM+'\nTu rol: '+task['role'],context,cancel)
+                        return task['id'],'Completada' if completed else 'Revisar',answer,model,actions
+                    answer,model=self.router.complete([{'role':'system','content':SYSTEM+'\nTu rol: '+task['role']+'. Cumple tu encargo en menos de 700 palabras y señala limitaciones.'},{'role':'user','content':context}],cancel)
+                    progress('Trabajando','Respuesta recibida.',model)
+                    return task['id'],'Completada',answer,model,[]
             except Cancelled as error:return task['id'],'Detenida',getattr(error,'verified_report',''),getattr(error,'model',''),getattr(error,'actions',[])
             except Unavailable as error:
                 cancel.set();return task['id'],'Pausada',str(error)+'\n'+getattr(error,'verified_report',''),getattr(error,'model',''),getattr(error,'actions',[])
@@ -57,6 +75,9 @@ class Coordinator:
                 ident,status,result,model,actions=future.result()
                 task=next(t for t in job['tasks'] if t['id']==ident)
                 task.update(status=status,result=result,model=model)
+                descriptions={'Completada':'Encargo terminado. Revisa su resultado.','Revisar':'Quedan pasos o comprobaciones por revisar.','Pausada':'El trabajo se pausó. Revisa el resultado antes de reanudar.','Detenida':'Se detuvo este encargo; los cambios aprobados se conservan.'}
+                tracker.record(ident,status,descriptions[status],model)
+                tracker.persist(job,ident)
                 if actions:task.setdefault("actions",[]).extend(actions)
                 self.store.save(job);self.emit('updated',job['id'])
         if all(t['status']=='Completada' for t in job['tasks']) and not cancel.is_set():

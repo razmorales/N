@@ -7,6 +7,7 @@ from n_core.store import Store
 from n_core.agents import Coordinator,SYSTEM,report
 from n_core.tools import Workspace,ToolError
 from n_core.tool_agent import ToolAgent
+from n_core.activity import apply_event,merge_job,visible,summary,detail_text,recovered,ACTIVE
 
 BG='#101318';PANEL='#191e26';INK='#e9edf3';SOFT='#a4adbb';ACCENT='#a8d4ff'
 
@@ -16,21 +17,22 @@ class App:
         self.events=queue.Queue();self.router=Router(root,emit=lambda text:self.events.put(('route',text)))
         self.coordinator=Coordinator(self.router,self.store,lambda *event:self.events.put(event))
         self.workspace=None;self.approval_queue=[];self.approval_dialog=None;self.worker_threads=[]
+        self.detail_mode='activity';self._shown_text=None
         self.busy=False;self.cancel=threading.Event();self.job=None;self.history=[];self.closed=False
-        self.window=tk.Tk();self.window.title('N · Coordinador de agentes');self.window.geometry('1080x760');self.window.minsize(820,600)
+        self.window=tk.Tk();self.window.title('N · Coordinador de agentes');self.window.geometry('1120x800');self.window.minsize(820,600)
         self.window.configure(bg=BG);self.window.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(self.window);style.theme_use('clam')
         style.configure('TNotebook',background=BG,borderwidth=0);style.configure('TNotebook.Tab',background=PANEL,foreground=INK,padding=(18,10))
-        style.map('TNotebook.Tab',background=[('selected','#314157')]);style.configure('Treeview',background=PANEL,fieldbackground=PANEL,foreground=INK,rowheight=30)
+        style.map('TNotebook.Tab',background=[('selected','#314157')]);style.configure('Treeview',background=PANEL,fieldbackground=PANEL,foreground=INK,rowheight=26)
         style.configure('Treeview.Heading',background='#263140',foreground=INK)
-        head=tk.Frame(self.window,bg=BG);head.pack(fill='x',padx=20,pady=14)
-        tk.Label(head,text='N',bg=BG,fg=INK,font=('DejaVu Serif',36,'bold')).pack(side='left',padx=(0,15))
-        tk.Label(head,text='PIENSA · DELEGA · REVISA\nModelos en línea con precio cero verificado',justify='left',bg=BG,fg=SOFT,font=('DejaVu Sans',11)).pack(side='left')
-        self.button(head,'Ajustes',self.settings).pack(side='right')
-        project_bar=tk.Frame(self.window,bg=BG);project_bar.pack(fill='x',padx=20,pady=(0,8))
+        head=tk.Frame(self.window,bg=BG);self.header=head;head.pack(fill='x',padx=20,pady=(10,8))
+        tk.Label(head,text='N',bg=BG,fg=INK,font=('DejaVu Serif',30,'bold')).pack(side='left',padx=(0,15))
+        tk.Label(head,text='TU EQUIPO, PASO A PASO\nModelos en línea con precio cero verificado',justify='left',bg=BG,fg=SOFT,font=('DejaVu Sans',11)).pack(side='left')
+        project_bar=tk.Frame(self.window,bg=BG);self.project_bar=project_bar;project_bar.pack(fill='x',padx=20,pady=(0,8))
+        self.button(project_bar,'Ajustes',self.settings).pack(side='right')
         self.button(project_bar,'Elegir proyecto…',self.choose_project).pack(side='left')
         self.project_label=tk.StringVar(value='Sin proyecto · conversación y análisis, sin herramientas de archivos')
-        tk.Label(project_bar,textvariable=self.project_label,bg=BG,fg=SOFT,anchor='w',wraplength=700).pack(side='left',padx=12)
+        tk.Label(project_bar,textvariable=self.project_label,bg=BG,fg=SOFT,anchor='w',wraplength=480).pack(side='left',padx=12)
         self.tabs=ttk.Notebook(self.window);self.tabs.pack(fill='both',expand=True,padx=20)
         chat=tk.Frame(self.tabs,bg=PANEL);team=tk.Frame(self.tabs,bg=PANEL);self.tabs.add(chat,text='Conversación');self.tabs.add(team,text='Equipo de agentes')
         self.chat=self.text(chat);self.chat.pack(fill='both',expand=True,padx=12,pady=12);self.chat.configure(state='disabled')
@@ -38,37 +40,79 @@ class App:
         row=tk.Frame(chat,bg=PANEL);row.pack(side='bottom',fill='x',padx=12,pady=(0,12));self.chat.pack_forget();self.chat.pack(fill='both',expand=True,padx=12,pady=12)
         self.input=tk.Entry(row,bg=BG,fg=INK,insertbackground=INK,font=('DejaVu Sans',12),relief='flat');self.input.pack(side='left',fill='x',expand=True,ipady=10)
         self.send=self.button(row,'Enviar',self.send_chat);self.send.pack(side='right',padx=(10,0));self.input.bind('<Return>',lambda event:self.send_chat())
-        tk.Label(team,text='¿Qué quieres conseguir? Describe el objetivo y las restricciones.',bg=PANEL,fg=INK).pack(anchor='w',padx=12,pady=(12,6))
-        self.goal=self.text(team,height=3);self.goal.pack(fill='x',padx=12)
-        bar=tk.Frame(team,bg=PANEL);bar.pack(fill='x',padx=12,pady=8)
+        self.goal_area=tk.Frame(team,bg=PANEL);self.goal_area.pack(fill='x')
+        tk.Label(self.goal_area,text='¿Qué quieres conseguir? N propondrá encargos para que los revises antes de empezar.',bg=PANEL,fg=INK).pack(anchor='w',padx=12,pady=(12,6))
+        self.goal=self.text(self.goal_area,height=2);self.goal.pack(fill='x',padx=12)
+        self.goal_summary_frame=tk.Frame(team,bg=PANEL)
+        self.goal_summary=tk.StringVar(value='')
+        tk.Label(self.goal_summary_frame,textvariable=self.goal_summary,bg=PANEL,fg=INK,anchor='w',wraplength=720).pack(side='left',fill='x',expand=True)
+        self.button(self.goal_summary_frame,'Editar objetivo',lambda:self.goal_mode(True)).pack(side='right')
+        bar=tk.Frame(team,bg=PANEL);self.team_controls=bar;bar.pack(fill='x',padx=12,pady=6)
         self.prepare=self.button(bar,'1. Preparar equipo',self.prepare_team);self.prepare.pack(side='left')
-        self.edit=self.button(bar,'Editar encargo',self.edit_task);self.edit.pack(side='left',padx=6)
-        self.run=self.button(bar,'2. Ejecutar / reanudar',self.run_team);self.run.pack(side='left')
+        self.run=self.button(bar,'2. Iniciar equipo',self.run_team);self.run.pack(side='left',padx=6)
+        self.edit=self.button(bar,'Editar encargo',self.edit_task);self.edit.pack(side='left')
         tk.Label(bar,text='A la vez:',bg=PANEL,fg=SOFT).pack(side='left',padx=(12,4))
         self.workers=tk.StringVar(value='1');self.parallel=ttk.Combobox(bar,values=['1','2'],textvariable=self.workers,width=3,state='readonly');self.parallel.pack(side='left')
-        self.table=ttk.Treeview(team,columns=('role','status'),show='headings',height=5);self.table.heading('role',text='Subagente / encargo');self.table.heading('status',text='Estado')
-        self.table.column('role',width=650);self.table.column('status',width=140);self.table.pack(fill='x',padx=12)
-        self.table.bind('<<TreeviewSelect>>',lambda event:self.show_task())
-        self.output=self.text(team,height=9);self.output.pack(fill='both',expand=True,padx=12,pady=8);self.output.configure(state='disabled')
-        bottom=tk.Frame(team,bg=PANEL);bottom.pack(side='bottom',fill='x',padx=12,pady=(0,10));self.output.pack_forget();self.output.pack(fill='both',expand=True,padx=12,pady=8)
-        self.button(bottom,'Ver informe completo',self.show_report).pack(side='left')
-        self.button(bottom,'Guardar Markdown',self.export).pack(side='left',padx=8)
-        self.recent=self.button(bottom,'Recuperar trabajo',self.restore);self.recent.pack(side='left')
+        self.team_summary=tk.StringVar(value=summary(None)[0]);self.team_hint=tk.StringVar(value='Describe tu objetivo y pulsa Preparar equipo.')
+        tk.Label(team,textvariable=self.team_summary,bg=PANEL,fg=ACCENT,anchor='w').pack(fill='x',padx=12,pady=(2,3))
+        self.progress=ttk.Progressbar(team,mode='determinate',maximum=1,value=0);self.progress.pack(fill='x',padx=12,pady=(0,5))
+        table_frame=tk.Frame(team,bg=PANEL);table_frame.pack(fill='x',padx=12)
+        self.table=ttk.Treeview(table_frame,columns=('role','status','detail','model'),show='headings',height=4,selectmode='browse')
+        for column,title,width in [('role','Subagente',120),('status','Estado',175),('detail','Qué está haciendo',250),('model','Modelo / ruta',140)]:
+            self.table.heading(column,text=title);self.table.column(column,width=width,minwidth=70)
+        self.table.pack(side='left',fill='x',expand=True)
+        scroll_agents=tk.Scrollbar(table_frame,command=self.table.yview);scroll_agents.pack(side='right',fill='y');self.table.configure(yscrollcommand=scroll_agents.set)
+        for name,color in [('working','#a8d4ff'),('waiting','#ffd48a'),('done','#a1dbb0'),('attention','#ffb3a4'),('queued','#a4adbb')]:self.table.tag_configure(name,foreground=color)
+        self.table.bind('<<TreeviewSelect>>',lambda event:self.show_task('activity'))
+        self.table.bind('<Double-1>',lambda event:self.show_task('result'))
+        tk.Label(team,textvariable=self.team_hint,bg=PANEL,fg=SOFT,anchor='w',wraplength=980).pack(fill='x',padx=12,pady=5)
+        detail_bar=tk.Frame(team,bg=PANEL);detail_bar.pack(fill='x',padx=12)
+        self.detail_title=tk.StringVar(value='Selecciona un subagente para ver su encargo y sus pasos.')
+        tk.Label(detail_bar,textvariable=self.detail_title,bg=PANEL,fg=INK,anchor='w').pack(side='left',fill='x',expand=True)
+        self.button(detail_bar,'Actividad',lambda:self.show_task('activity')).pack(side='left')
+        self.button(detail_bar,'Resultado',lambda:self.show_task('result')).pack(side='left',padx=(6,0))
+        self.output_frame=tk.Frame(team,bg=PANEL);self.output_frame.pack(fill='both',expand=True,padx=12,pady=8)
+        output_scroll=tk.Scrollbar(self.output_frame);output_scroll.pack(side='right',fill='y')
+        self.output=self.text(self.output_frame,height=7);self.output.pack(fill='both',expand=True);self.output.configure(state='disabled',yscrollcommand=output_scroll.set);output_scroll.configure(command=self.output.yview)
+        bottom=tk.Frame(team,bg=PANEL);bottom.pack(side='bottom',fill='x',padx=12,pady=(0,10));self.output_frame.pack_forget();self.output_frame.pack(fill='both',expand=True,padx=12,pady=8)
+        self.button(bottom,'Informe del equipo',self.show_report).pack(side='left')
+        self.button(bottom,'Guardar informe .md',self.export).pack(side='left',padx=8)
+        self.recent=self.button(bottom,'Trabajos guardados',self.restore);self.recent.pack(side='left')
+        self.review_button=self.button(bottom,'Revisar acción pendiente',self.raise_review)
         foot=tk.Frame(self.window,bg=BG);foot.pack(side='bottom',fill='x',padx=20,pady=12);self.tabs.pack_forget();self.tabs.pack(fill='both',expand=True,padx=20)
         self.status=tk.StringVar(value='Listo · Sin voz · Sin modelos locales')
         tk.Label(foot,textvariable=self.status,bg=BG,fg=ACCENT,anchor='w',wraplength=840).pack(side='left',fill='x',expand=True)
         self.stop=self.button(foot,'Detener',self.stop_work);self.stop.pack(side='right')
         self.controls();self.input.focus_set();self.poll_id=self.window.after(80,self.poll)
-    def button(self,parent,text,command):return tk.Button(parent,text=text,command=command,bg='#29374a',fg=INK,activebackground='#3c536e',activeforeground='white',relief='flat',cursor='hand2',padx=12,pady=8)
+        self._compact=None;self.window.bind('<Configure>',self.responsive)
+    def button(self,parent,text,command):return tk.Button(parent,text=text,command=command,bg='#29374a',fg=INK,activebackground='#3c536e',activeforeground='white',relief='flat',cursor='hand2',padx=12,pady=6)
     def text(self,parent,**kwargs):return tk.Text(parent,bg=BG,fg=INK,insertbackground=INK,wrap='word',relief='flat',font=('DejaVu Sans',11),padx=10,pady=10,**kwargs)
     def write(self,who,text):
         self.chat.configure(state='normal');self.chat.insert('end',who+'\n'+str(text)+'\n\n');self.chat.see('end');self.chat.configure(state='disabled')
+    def responsive(self,event):
+        if event.widget is not self.window:return
+        compact=event.height<700
+        if compact!=self._compact:
+            self._compact=compact;self.table.configure(height=2 if compact else 4)
+            if compact:self.header.pack_forget()
+            else:self.header.pack(fill='x',padx=20,pady=(10,8),before=self.project_bar)
+    def goal_mode(self,editing,force=False):
+        if self.busy and not force:return
+        self.goal_area.pack_forget();self.goal_summary_frame.pack_forget()
+        frame=self.goal_area if editing else self.goal_summary_frame
+        frame.pack(fill='x',before=self.team_controls,padx=0 if editing else 12,pady=0 if editing else (8,0))
+        if editing:self.goal.focus_set()
     def controls(self):
         state='disabled' if self.busy else 'normal'
-        for button in (self.send,self.prepare,self.edit,self.recent):button.configure(state=state)
-        self.run.configure(state='normal' if not self.busy and self.job else 'disabled')
+        for button in (self.send,self.prepare,self.recent):button.configure(state=state)
+        selected=bool(self.table.selection())
+        self.edit.configure(state='normal' if not self.busy and selected else 'disabled')
+        pending=bool(self.job and any(t['status']!='Completada' for t in self.job['tasks']))
+        can_run=bool(self.job and (pending or self.job['status']!='Completado'))
+        label='2. Iniciar equipo' if not self.job or self.job['status']=='Preparado' else ('Reanudar pendientes' if pending else 'Reintentar revisión')
+        self.run.configure(state='normal' if not self.busy and can_run else 'disabled',text=label)
         self.goal.configure(state=state);self.parallel.configure(state='disabled' if self.busy else 'readonly')
-        self.stop.configure(state='normal' if self.busy else 'disabled')
+        self.stop.configure(state='normal' if self.busy else 'disabled',text='Detener equipo' if self.busy and self.job and self.job['status']=='Trabajando' else 'Detener')
     def launch(self,fn,kind):
         if self.busy:return
         self.busy=True;self.cancel=threading.Event();cancel=self.cancel;self.controls();self.status.set('Trabajando… Puedes detener la solicitud.')
@@ -105,6 +149,8 @@ class App:
             if request['cancel'].is_set():request['event'].set();continue
             proposal=request['proposal'];dialog=tk.Toplevel(self.window)
             self.approval_dialog=(dialog,request);dialog.title(proposal.title);dialog.geometry('850x620');dialog.configure(bg=PANEL)
+            owner=getattr(proposal,'agent_name','N')
+            tk.Label(dialog,text='Solicita: '+owner,bg=PANEL,fg=ACCENT,font=('DejaVu Sans',11,'bold')).pack(anchor='w',padx=14,pady=(10,0))
             tk.Label(dialog,text=proposal.title,bg=PANEL,fg=INK,font=('DejaVu Sans',13,'bold')).pack(anchor='w',padx=14,pady=12)
             tk.Label(dialog,text='Revisa esta acción concreta. Autorizar no concede permiso para las siguientes.',bg=PANEL,fg=SOFT).pack(anchor='w',padx=14)
             frame=tk.Frame(dialog,bg=PANEL);frame.pack(fill='both',expand=True,padx=14,pady=12)
@@ -117,8 +163,12 @@ class App:
             self.button(controls,'Rechazar',lambda:decide(False)).pack(side='left')
             self.button(controls,'Autorizar esta acción',lambda:decide(True)).pack(side='right')
             dialog.protocol('WM_DELETE_WINDOW',lambda:decide(False));dialog.transient(self.window)
-            self.status.set('Esperando tu revisión: '+proposal.title)
+            self.status.set(owner+' espera tu revisión: '+proposal.title)
+            self.review_button.pack(side='right')
             return
+    def raise_review(self):
+        if self.approval_dialog:
+            dialog,_=self.approval_dialog;dialog.deiconify();dialog.lift();dialog.focus_set()
     def send_chat(self):
         text=self.input.get().strip()
         if self.busy or not text:return
@@ -139,12 +189,15 @@ class App:
         self.launch(lambda cancel:self.coordinator.prepare(goal,cancel),'prepared')
     def run_team(self):
         if not self.job or self.busy:return
+        if self.job['status']=='Completado' and all(t['status']=='Completada' for t in self.job['tasks']):
+            self.status.set('El equipo ya terminó. Puedes consultar o guardar el informe.');return
         goal=self.goal.get('1.0','end').strip()
         if goal!=self.job['goal']:
             self.status.set('Cambiaste el objetivo. Pulsa Preparar equipo para generar encargos acordes.');return
         job=copy.deepcopy(self.job);workers=int(self.workers.get())
         if job.get('workspace') and (not self.workspace or str(self.workspace.root)!=job['workspace']):
             self.status.set('Elige el proyecto original de este equipo antes de reanudar sus acciones.');return
+        self.job['status']='Trabajando'
         self.launch(lambda cancel:self.coordinator.run(job,cancel,workers,workspace=self.workspace,approve=self.approve),'finished')
     def refresh(self):
         if not self.job:return
@@ -152,23 +205,44 @@ class App:
         for ident in self.table.get_children():
             if ident not in wanted:self.table.delete(ident)
         for task in self.job['tasks']:
-            values=(task['role']+' · '+task['task'][:90],task['status'])
-            if not self.table.exists(task['id']):self.table.insert('', 'end',iid=task['id'],values=values)
-            elif tuple(self.table.item(task['id'],'values'))!=values:self.table.item(task['id'],values=values)
+            state,detail,model=visible(task);values=(task['role'],state,detail,model or '—')
+            tag='working' if state in ACTIVE else 'waiting' if state=='Esperando autorización' else 'done' if state=='Completada' else 'attention' if state in ('Revisar','Pausada','Rechazada') else 'queued'
+            if not self.table.exists(task['id']):self.table.insert('', 'end',iid=task['id'],values=values,tags=(tag,))
+            elif tuple(self.table.item(task['id'],'values'))!=values:self.table.item(task['id'],values=values,tags=(tag,))
+        text,done,total=summary(self.job);self.team_summary.set(text);self.progress.configure(maximum=total,value=done)
+        if self.busy:
+            self.team_hint.set('Cada fila muestra la actividad de ese subagente. Las acciones pendientes requieren tu revisión.')
+        elif self.job['status']=='Preparado':self.team_hint.set('Selecciona un encargo para revisarlo o editarlo. Después pulsa Iniciar equipo.')
+        elif self.job['status']=='Completado':self.team_hint.set('Equipo terminado. Revisa los resultados individuales o abre el informe del equipo.')
+        else:self.team_hint.set('Revisa los pendientes y el proyecto seleccionado antes de reanudar. Lo ya autorizado no se deshace.')
     def edit_task(self):
         selected=self.table.selection()
         if self.busy or not self.job or not selected:return self.status.set('Selecciona un subagente para editar su encargo.')
         task=next(t for t in self.job['tasks'] if t['id']==selected[0])
         value=simpledialog.askstring('Editar encargo','¿Qué debe entregar este subagente?',initialvalue=task['task'],parent=self.window)
         if value and value.strip() and len(value)<=2500:
-            task.update(task=redact(value.strip()),status='Lista',result='',model='');self.job.update(summary='',status='Preparado');self.store.save(self.job);self.refresh()
-    def show(self,text):self.output.configure(state='normal');self.output.delete('1.0','end');self.output.insert('1.0',text);self.output.configure(state='disabled')
-    def show_task(self):
-        if not self.job or not self.table.selection():return
+            task.update(task=redact(value.strip()),status='Lista',result='',model='');self.job.update(summary='',status='Preparado')
+            seq=max(self.job.get('activity_seq',0),task.get('live',{}).get('seq',0))+1
+            import time
+            apply_event(self.job,{'job_id':self.job['id'],'task_id':task['id'],'seq':seq,'time':time.time(),'state':'Lista','detail':'Encargo actualizado; listo para volver a empezar.','model':''})
+            self.job['activity_seq']=seq;self.store.save(self.job);self.refresh();self.controls();self.show_task('activity')
+    def show(self,text):
+        if text==self._shown_text:return
+        old=self.output.yview();self.output.configure(state='normal');self.output.delete('1.0','end');self.output.insert('1.0',text);self.output.configure(state='disabled');self._shown_text=text
+        if old:self.output.yview_moveto(old[0])
+    def show_task(self,mode=None):
+        if mode:self.detail_mode=mode
+        if not self.job or not self.table.selection():
+            self.detail_title.set('Selecciona un subagente para ver sus detalles.');return
         task=next((t for t in self.job['tasks'] if t['id']==self.table.selection()[0]),None)
-        if task:self.show(task['role']+'\n\n'+task['task']+'\n\n'+(task['result'] or 'Todavía no hay resultado.')+'\n\nModelo: '+(task['model'] or 'pendiente'))
+        if task:
+            if self.detail_mode=='report':return
+            self.detail_title.set(task['role']+' · '+('Resultado' if self.detail_mode=='result' else 'Actividad'))
+            self.show(detail_text(task,self.detail_mode))
+        self.controls()
     def show_report(self):
-        if self.job:self.show(report(self.job))
+        if self.job:
+            self.detail_mode='report';self.detail_title.set('Informe del equipo');self.show(report(self.job))
     def export(self):
         text=report(self.job) if self.job else ''
         if not text:return self.status.set('Prepara un equipo primero para tener un informe.')
@@ -185,7 +259,7 @@ class App:
         def load():
             selection=listing.curselection()
             if not selection:return
-            self.job=self.store.load(rows[selection[0]][0]);self.goal.delete('1.0','end');self.goal.insert('1.0',self.job['goal']);self.refresh();self.show_report();self.controls();dialog.destroy()
+            self.job=recovered(self.store.load(rows[selection[0]][0]));self.store.save(self.job);self.goal_summary.set('Objetivo: '+self.job['goal'][:160]);self.goal_mode(False);self.goal.delete('1.0','end');self.goal.insert('1.0',self.job['goal']);self.refresh();self.show_report();self.controls();dialog.destroy()
         self.button(dialog,'Abrir',load).pack(pady=(0,12))
     def settings(self):
         if self.busy:return self.status.set('Espera o detén el trabajo antes de cambiar la conexión.')
@@ -210,16 +284,23 @@ class App:
         self.cancel.set();self.status.set('Deteniendo… La solicitud en curso puede tardar hasta su tiempo de espera; no se iniciarán más tareas.')
     def poll(self):
         if self.closed:return
-        updated_job=None
+        updated_job=None;activity_changed=False
         for _ in range(60):
             try:kind,data=self.events.get_nowait()
             except queue.Empty:break
-            if kind=='approval':self.approval_queue.append(data)
+            if kind=='activity':activity_changed=apply_event(self.job,data) or activity_changed
+            elif kind=='approval':self.approval_queue.append(data)
             elif kind=='chat':
                 question,answer,model=data;self.history.extend([{'role':'user','content':question},{'role':'assistant','content':answer}]);del self.history[:-10]
                 self.write('N',answer);self.status.set('Listo · Modelo: '+model)
             elif kind in ('prepared','finished'):
-                self.job=data;self.goal.configure(state='normal');self.goal.delete('1.0','end');self.goal.insert('1.0',data['goal']);self.refresh();self.show_report();self.status.set('Revisa los encargos y pulsa Ejecutar.' if kind=='prepared' else 'Equipo: '+data['status'])
+                self.job=merge_job(self.job,data);self.goal_summary.set('Objetivo: '+self.job['goal'][:160]);self.goal.configure(state='normal');self.goal.delete('1.0','end');self.goal.insert('1.0',data['goal']);self.refresh()
+                if kind=='prepared' and self.job['tasks']:
+                    self.goal_mode(False,force=True)
+                    self.table.selection_set(self.job['tasks'][0]['id']);self.show_task('activity')
+                elif self.detail_mode=='report':self.show_report()
+                else:self.show_task()
+                self.status.set('Revisa los encargos y pulsa Iniciar equipo.' if kind=='prepared' else 'Equipo: '+data['status'])
             elif kind=='task':
                 ident,status=data
                 if self.table.exists(ident):self.table.set(ident,'status',status)
@@ -230,10 +311,14 @@ class App:
             elif kind=='idle':self.busy=False;self.controls()
         if updated_job and self.job and self.job['id']==updated_job:
             current=self.store.load(updated_job)
-            if current:self.job=current;self.refresh()
+            if current:self.job=merge_job(self.job,current);activity_changed=True
+        if activity_changed:
+            self.refresh()
+            if self.detail_mode!='report':self.show_task()
         if self.approval_dialog is not None and self.approval_dialog[1]['cancel'].is_set():
             dialog,request=self.approval_dialog;request['event'].set();dialog.destroy();self.approval_dialog=None
         self.next_approval()
+        if self.approval_dialog is None:self.review_button.pack_forget()
         self.poll_id=self.window.after(80 if self.busy else (500 if self.window.winfo_viewable() else 1000),self.poll)
     def close(self):
         if self.closed:return

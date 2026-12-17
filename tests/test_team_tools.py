@@ -19,10 +19,18 @@ class TestTeamTools(unittest.TestCase):
       if count==0:return json.dumps({'action':'write_file','path':name,'content':'creado','expected_sha256':'missing'}),'test:free'
       return json.dumps({'final':'Archivo creado con recibo'}),'test:free'
      return 'Resumen basado en recibos','test:free'
-   def approve(proposal,cancel):approved.append(proposal.title);return True
+   def approve(proposal,cancel):approved.append(proposal);return True
    try:
     c=Coordinator(Fake(),Store(state),lambda *args:None);job=c.prepare('Crea dos archivos independientes',threading.Event())
     result=c.run(job,threading.Event(),2,workspace=workspace,approve=approve)
-    self.assertEqual(result['status'],'Completado');self.assertEqual(sorted(approved),['Escribir first.txt','Escribir second.txt'])
+    self.assertEqual(result['status'],'Completado');self.assertEqual(sorted(p.title for p in approved),['Escribir first.txt','Escribir second.txt'])
+    self.assertEqual({p.agent_id for p in approved},{t['id'] for t in job['tasks']})
+    self.assertEqual({p.agent_name for p in approved},{'Primero','Segundo'})
+    for task in result['tasks']:
+     self.assertTrue(any(e['state']=='Esperando autorización' for e in task['activity']))
+     self.assertEqual(task['live']['state'],'Completada')
+     self.assertEqual(task['live']['model'],'test:free')
+     other='second.txt' if task['role']=='Primero' else 'first.txt'
+     self.assertFalse(any(other in e['detail'] for e in task['activity']))
     self.assertEqual((project/'first.txt').read_text(),'creado');self.assertTrue(all(t.get('actions') for t in result['tasks']))
    finally:workspace.close()

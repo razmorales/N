@@ -46,8 +46,10 @@ def parse_reply(text):
     return data
 
 class ToolAgent:
-    def __init__(self,router,workspace,approve,emit=None):
-        self.router=router;self.workspace=workspace;self.approve=approve;self.emit=emit or (lambda text:None)
+    def __init__(self,router,workspace,approve,emit=None,progress=None):
+        self.router=router;self.workspace=workspace;self.approve=approve;self.emit=emit or (lambda text:None);self.progress=progress
+    def notice(self,state,detail,model=None):
+        if self.progress:self.progress(state,detail,model or getattr(self,'_model',''))
     def execute(self,request,cancel):
         action=request.get('action');path=request.get('path','.')
         if action=='list_files':return self.workspace.list_files(path)
@@ -72,8 +74,10 @@ class ToolAgent:
             # Mantener margen para los siguientes resultados y el límite del enrutador.
             if sum(len(m['content']) for m in messages)>38_000:
                 break
+            self.notice('Consultando modelo','Solicitando el siguiente paso a un modelo gratuito.')
             text,model=self.router.complete(messages,cancel,max_tokens=2200)
             self._model=model
+            self.notice('Trabajando','Respuesta del modelo recibida.',model)
             if cancel.is_set():raise Cancelled('Trabajo detenido.')
             messages.append({'role':'assistant','content':text})
             try:request=parse_reply(text)
@@ -93,6 +97,11 @@ class ToolAgent:
                 if cancel.is_set():raise Cancelled('Trabajo detenido.')
                 used_actions+=1
                 action=request.get('action','');self.emit('Paso '+str(step+1)+'.'+str(number)+': '+str(action))
+                labels={'list_files':('Leyendo archivos','Explorando '+str(request.get('path','.'))),
+                        'read_file':('Leyendo archivos','Leyendo '+str(request.get('path',''))),
+                        'write_file':('Preparando cambio','Proponiendo un cambio en '+str(request.get('path',''))),
+                        'run':('Trabajando','Preparando la comprobación de código.')}
+                self.notice(*labels.get(action,('Trabajando','Revisando la acción solicitada.')))
                 logical_path=request.get('path')
                 if isinstance(logical_path,str) and PurePosixPath(logical_path).is_absolute():
                     try:logical_path=str(PurePosixPath(logical_path).relative_to(str(self.workspace.root)))
@@ -101,6 +110,10 @@ class ToolAgent:
                     result=self.execute(request,cancel)
                 except ToolError as error:result={'error':str(error),'executed':False}
                 receipt={'action':action,'path':request.get('path'),'target_key':logical_path,'result':result}
+                if 'error' in result:self.notice('Revisar',result['error'])
+                elif action=='run':self.notice('Trabajando' if result['exit_code']==0 else 'Revisar','Comprobación terminada con salida '+str(result['exit_code'])+'.')
+                elif action=='write_file':self.notice('Trabajando','Cambio aplicado en '+str(request.get('path'))+'.')
+                else:self.notice('Trabajando','Consulta de archivos terminada.')
                 receipts.append(receipt);results.append({'action':action,'path':request.get('path'),'result':result})
                 if 'error' in result:
                     if 'no autorizó' in result['error']:

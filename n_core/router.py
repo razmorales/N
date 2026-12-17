@@ -1,5 +1,6 @@
 """Modelos remotos con precio cero verificado; nunca usa Ollama ni rutas de pago."""
 from decimal import Decimal, InvalidOperation
+from contextlib import contextmanager
 import json, os, re, threading, time
 from pathlib import Path
 import urllib.request, urllib.error
@@ -31,7 +32,16 @@ class Router:
         self.opener=urllib.request.build_opener(NoRedirect())
         self.transport=transport or self._request
         self.lock=threading.Lock();self.slots=threading.BoundedSemaphore(2)
-        self.catalog=[];self.checked=0;self.preferred=None;self.cooldown={}
+        self.catalog=[];self.checked=0;self.preferred=None;self.cooldown={};self.route_local=threading.local()
+    @contextmanager
+    def observe_routes(self,callback):
+        previous=getattr(self.route_local,'callback',None);self.route_local.callback=callback
+        try:yield
+        finally:self.route_local.callback=previous
+    def route_notice(self,name):
+        self.emit('Probando modelo gratuito: '+name)
+        callback=getattr(self.route_local,'callback',None)
+        if callback:callback(name)
     def key(self):
         value=os.environ.get('OPENROUTER_API_KEY','').strip()
         if value:return value
@@ -84,7 +94,7 @@ class Router:
                 payload={'model':name,'messages':clean,'stream':False,'max_tokens':max_tokens,
                          'provider':{'max_price':{'prompt':0,'completion':0},'allow_fallbacks':True,'sort':'latency'},
                          'reasoning':{'enabled':False}}
-                self.emit('Probando modelo gratuito: '+name)
+                self.route_notice(name)
                 try:
                     data=self.transport('https://openrouter.ai/api/v1/chat/completions',payload,key)
                     if cancel.is_set():raise Cancelled('Trabajo detenido.')

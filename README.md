@@ -39,6 +39,16 @@ El código se ejecuta con bubblewrap en una copia temporal de los archivos de te
 
 Las carpetas ocultas, `.git`, `config`, `data`, `secrets`, entornos virtuales, `node_modules`, credenciales y binarios no se copian. La copia admite hasta 500 archivos de texto y 8 MB. No es un entorno de construcción universal: proyectos con dependencias externas o compilaciones grandes pueden necesitar otra configuración en una futura versión.
 
+## Seguir al equipo paso a paso
+
+En **Equipo de agentes**, escribe tu objetivo, pulsa **1. Preparar equipo**, revisa los encargos y pulsa **2. Iniciar equipo**. El objetivo preparado se resume para dejar espacio al seguimiento; puedes volver a editarlo.
+
+Cada fila muestra el subagente, su estado real, qué está haciendo y el modelo o ruta utilizado. Selecciona una fila para ver su **Actividad** reciente o su **Resultado**. El contador indica encargos terminados, agentes trabajando y autorizaciones pendientes; no estima tiempos ni inventa avances.
+
+Las autorizaciones identifican al subagente solicitante. **Revisar acción pendiente** vuelve a mostrar la revisión abierta. El **Informe del equipo** reúne los resultados y **Guardar informe .md** los exporta. Puedes recuperar trabajos guardados; una sesión interrumpida aparece pausada, no como un agente todavía activo.
+
+El seguimiento usa eventos de las acciones existentes: no añade consultas al modelo ni escrituras en disco por cada actualización. Se conservan como máximo 40 eventos breves por encargo, guardados con sus resultados. La actividad muestra operaciones observables, no razonamiento privado del modelo.
+
 ## Subagentes
 
 N propone entre uno y cuatro encargos. Puedes revisarlos y editarlos antes de ejecutar; trabaja con uno o dos subagentes simultáneos. Los contextos contienen el objetivo y el encargo, no todo el historial.

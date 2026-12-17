@@ -17,6 +17,9 @@ class Proposal:
     kind:str
     title:str
     details:str
+    agent_id:str=""
+    agent_name:str="N"
+    job_id:str=""
 
 class Workspace:
     def __init__(self,root,state_root):
