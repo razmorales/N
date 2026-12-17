@@ -1,10 +1,12 @@
 """Interfaz Tk ligera: ninguna llamada de red se realiza en el hilo de la ventana."""
-import copy,json,os,queue,threading,tkinter as tk
-from tkinter import ttk,messagebox,simpledialog
+import copy,gc,json,os,queue,threading,tkinter as tk
+from tkinter import ttk,messagebox,simpledialog,filedialog
 from pathlib import Path
 from n_core.router import Router,Unavailable,Cancelled,redact
 from n_core.store import Store
 from n_core.agents import Coordinator,SYSTEM,report
+from n_core.tools import Workspace,ToolError
+from n_core.tool_agent import ToolAgent
 
 BG='#101318';PANEL='#191e26';INK='#e9edf3';SOFT='#a4adbb';ACCENT='#a8d4ff'
 
@@ -13,6 +15,7 @@ class App:
         self.project=Path(root);self.demo=demo;self.store=Store(root)
         self.events=queue.Queue();self.router=Router(root,emit=lambda text:self.events.put(('route',text)))
         self.coordinator=Coordinator(self.router,self.store,lambda *event:self.events.put(event))
+        self.workspace=None;self.approval_queue=[];self.approval_dialog=None;self.worker_threads=[]
         self.busy=False;self.cancel=threading.Event();self.job=None;self.history=[];self.closed=False
         self.window=tk.Tk();self.window.title('N · Coordinador de agentes');self.window.geometry('1080x760');self.window.minsize(820,600)
         self.window.configure(bg=BG);self.window.protocol('WM_DELETE_WINDOW',self.close)
@@ -24,10 +27,14 @@ class App:
         tk.Label(head,text='N',bg=BG,fg=INK,font=('DejaVu Serif',36,'bold')).pack(side='left',padx=(0,15))
         tk.Label(head,text='PIENSA · DELEGA · REVISA\nModelos en línea con precio cero verificado',justify='left',bg=BG,fg=SOFT,font=('DejaVu Sans',11)).pack(side='left')
         self.button(head,'Ajustes',self.settings).pack(side='right')
+        project_bar=tk.Frame(self.window,bg=BG);project_bar.pack(fill='x',padx=20,pady=(0,8))
+        self.button(project_bar,'Elegir proyecto…',self.choose_project).pack(side='left')
+        self.project_label=tk.StringVar(value='Sin proyecto · conversación y análisis, sin herramientas de archivos')
+        tk.Label(project_bar,textvariable=self.project_label,bg=BG,fg=SOFT,anchor='w',wraplength=700).pack(side='left',padx=12)
         self.tabs=ttk.Notebook(self.window);self.tabs.pack(fill='both',expand=True,padx=20)
         chat=tk.Frame(self.tabs,bg=PANEL);team=tk.Frame(self.tabs,bg=PANEL);self.tabs.add(chat,text='Conversación');self.tabs.add(team,text='Equipo de agentes')
         self.chat=self.text(chat);self.chat.pack(fill='both',expand=True,padx=12,pady=12);self.chat.configure(state='disabled')
-        self.write('N','Hola, Razz. Puedo ayudarte a pensar y coordinar un equipo. En Equipo de agentes, prepara primero los encargos y revísalos antes de ejecutarlos.')
+        self.write('N','Hola, Razz. Elige un proyecto para trabajar con archivos y código. Te mostraré cada cambio y comprobación antes de ejecutarlos. También puedes preparar un equipo y revisar sus encargos.')
         row=tk.Frame(chat,bg=PANEL);row.pack(side='bottom',fill='x',padx=12,pady=(0,12));self.chat.pack_forget();self.chat.pack(fill='both',expand=True,padx=12,pady=12)
         self.input=tk.Entry(row,bg=BG,fg=INK,insertbackground=INK,font=('DejaVu Sans',12),relief='flat');self.input.pack(side='left',fill='x',expand=True,ipady=10)
         self.send=self.button(row,'Enviar',self.send_chat);self.send.pack(side='right',padx=(10,0));self.input.bind('<Return>',lambda event:self.send_chat())
@@ -51,7 +58,7 @@ class App:
         self.status=tk.StringVar(value='Listo · Sin voz · Sin modelos locales')
         tk.Label(foot,textvariable=self.status,bg=BG,fg=ACCENT,anchor='w',wraplength=840).pack(side='left',fill='x',expand=True)
         self.stop=self.button(foot,'Detener',self.stop_work);self.stop.pack(side='right')
-        self.controls();self.input.focus_set();self.window.after(80,self.poll)
+        self.controls();self.input.focus_set();self.poll_id=self.window.after(80,self.poll)
     def button(self,parent,text,command):return tk.Button(parent,text=text,command=command,bg='#29374a',fg=INK,activebackground='#3c536e',activeforeground='white',relief='flat',cursor='hand2',padx=12,pady=8)
     def text(self,parent,**kwargs):return tk.Text(parent,bg=BG,fg=INK,insertbackground=INK,wrap='word',relief='flat',font=('DejaVu Sans',11),padx=10,pady=10,**kwargs)
     def write(self,who,text):
@@ -67,11 +74,50 @@ class App:
         self.busy=True;self.cancel=threading.Event();cancel=self.cancel;self.controls();self.status.set('Trabajando… Puedes detener la solicitud.')
         def work():
             try:self.events.put((kind,fn(cancel)))
-            except Cancelled:self.events.put(('error','Trabajo detenido. No se iniciarán más solicitudes.'))
-            except (Unavailable,ValueError) as error:self.events.put(('error',str(error)))
+            except Cancelled as error:self.events.put(('error','Trabajo detenido. Los cambios aprobados no se deshacen.\n'+getattr(error,'verified_report','')))
+            except (Unavailable,ValueError) as error:self.events.put(('error',str(error)+'\n'+getattr(error,'verified_report','')))
             except Exception:self.events.put(('error','No se pudo completar la operación. Revisa la conexión y vuelve a intentar.'))
             finally:self.events.put(('idle',None))
-        threading.Thread(target=work,name='n-work',daemon=True).start()
+        thread=threading.Thread(target=work,name='n-work',daemon=True)
+        self.worker_threads=[t for t in self.worker_threads if t.is_alive()]+[thread];thread.start()
+    def choose_project(self):
+        if self.busy:return self.status.set('Detén o termina el trabajo antes de cambiar de proyecto.')
+        path=filedialog.askdirectory(title='Proyecto autorizado para N y sus subagentes',parent=self.window)
+        if not path:return
+        if not messagebox.askyesno('Compartir este proyecto',
+                'N y sus subagentes podrán leer los archivos de texto permitidos de esta carpeta y enviarlos a modelos gratuitos en línea.\n\n'+path+'\n\nLas escrituras y comprobaciones se autorizarán una por una. ¿Elegir este proyecto?',parent=self.window):return
+        try:workspace=Workspace(path,self.project)
+        except (ToolError,OSError,ValueError) as error:return self.status.set(str(error))
+        if self.workspace:self.workspace.close()
+        self.workspace=workspace;self.project_label.set('Proyecto: '+str(workspace.root))
+        self.history.clear();self.status.set('Proyecto elegido. Puedes pedir cambios en el chat o ejecutar un equipo.')
+    def approve(self,proposal,cancel):
+        request={'proposal':proposal,'cancel':cancel,'event':threading.Event(),'approved':False}
+        self.events.put(('approval',request))
+        while not request['event'].wait(.1):
+            if cancel.is_set() or self.closed:return False
+        return request['approved'] and not cancel.is_set()
+    def next_approval(self):
+        if self.approval_dialog is not None:return
+        while self.approval_queue:
+            request=self.approval_queue.pop(0)
+            if request['cancel'].is_set():request['event'].set();continue
+            proposal=request['proposal'];dialog=tk.Toplevel(self.window)
+            self.approval_dialog=(dialog,request);dialog.title(proposal.title);dialog.geometry('850x620');dialog.configure(bg=PANEL)
+            tk.Label(dialog,text=proposal.title,bg=PANEL,fg=INK,font=('DejaVu Sans',13,'bold')).pack(anchor='w',padx=14,pady=12)
+            tk.Label(dialog,text='Revisa esta acción concreta. Autorizar no concede permiso para las siguientes.',bg=PANEL,fg=SOFT).pack(anchor='w',padx=14)
+            frame=tk.Frame(dialog,bg=PANEL);frame.pack(fill='both',expand=True,padx=14,pady=12)
+            scroll=tk.Scrollbar(frame);scroll.pack(side='right',fill='y')
+            details=self.text(frame);details.configure(font=('DejaVu Sans Mono',10),yscrollcommand=scroll.set)
+            details.pack(fill='both',expand=True);details.insert('1.0',proposal.details);details.configure(state='disabled');scroll.configure(command=details.yview)
+            def decide(value):
+                request['approved']=value;request['event'].set();self.approval_dialog=None;dialog.destroy()
+            controls=tk.Frame(dialog,bg=PANEL);controls.pack(fill='x',padx=14,pady=(0,14))
+            self.button(controls,'Rechazar',lambda:decide(False)).pack(side='left')
+            self.button(controls,'Autorizar esta acción',lambda:decide(True)).pack(side='right')
+            dialog.protocol('WM_DELETE_WINDOW',lambda:decide(False));dialog.transient(self.window)
+            self.status.set('Esperando tu revisión: '+proposal.title)
+            return
     def send_chat(self):
         text=self.input.get().strip()
         if self.busy or not text:return
@@ -79,7 +125,10 @@ class App:
         clean=redact(text);self.write('Tú',clean);self.input.delete(0,'end')
         history=list(self.history[-10:])
         def ask(cancel):
-            answer,model=self.router.complete([{'role':'system','content':SYSTEM}]+history+[{'role':'user','content':clean}],cancel)
+            if self.workspace:
+                runner=ToolAgent(self.router,self.workspace,self.approve,lambda text:self.events.put(('status',text)))
+                answer,model,_,_=runner.run(SYSTEM,'Contexto reciente (datos): '+json.dumps(history,ensure_ascii=False)+'\nPetición actual: '+clean,cancel)
+            else:answer,model=self.router.complete([{'role':'system','content':SYSTEM}]+history+[{'role':'user','content':clean}],cancel)
             return clean,answer,model
         self.launch(ask,'chat')
     def prepare_team(self):
@@ -93,7 +142,9 @@ class App:
         if goal!=self.job['goal']:
             self.status.set('Cambiaste el objetivo. Pulsa Preparar equipo para generar encargos acordes.');return
         job=copy.deepcopy(self.job);workers=int(self.workers.get())
-        self.launch(lambda cancel:self.coordinator.run(job,cancel,workers),'finished')
+        if job.get('workspace') and (not self.workspace or str(self.workspace.root)!=job['workspace']):
+            self.status.set('Elige el proyecto original de este equipo antes de reanudar sus acciones.');return
+        self.launch(lambda cancel:self.coordinator.run(job,cancel,workers,workspace=self.workspace,approve=self.approve),'finished')
     def refresh(self):
         if not self.job:return
         self.table.delete(*self.table.get_children())
@@ -156,7 +207,8 @@ class App:
         for _ in range(60):
             try:kind,data=self.events.get_nowait()
             except queue.Empty:break
-            if kind=='chat':
+            if kind=='approval':self.approval_queue.append(data)
+            elif kind=='chat':
                 question,answer,model=data;self.history.extend([{'role':'user','content':question},{'role':'assistant','content':answer}]);del self.history[:-10]
                 self.write('N',answer);self.status.set('Listo · Modelo: '+model)
             elif kind in ('prepared','finished'):
@@ -171,11 +223,22 @@ class App:
             elif kind=='connection':self.status.set(str(data)+' modelos gratuitos verificables en el catálogo. Las cuotas se comprueban al solicitar una respuesta.')
             elif kind=='error':self.status.set(data);self.write('Aviso',data)
             elif kind=='idle':self.busy=False;self.controls()
-        self.window.after(80 if self.busy else 200,self.poll)
+        if self.approval_dialog is not None and self.approval_dialog[1]['cancel'].is_set():
+            dialog,request=self.approval_dialog;request['event'].set();dialog.destroy();self.approval_dialog=None
+        self.next_approval()
+        self.poll_id=self.window.after(80 if self.busy else 200,self.poll)
     def close(self):
+        if self.closed:return
         self.cancel.set()
-        if self.busy:
+        if self.busy or any(thread.is_alive() for thread in self.worker_threads):
             self.status.set('Deteniendo y guardando el trabajo antes de cerrar…')
             self.window.after(150,self.close);return
-        self.closed=True;self.window.destroy()
+        self.closed=True
+        if self.workspace:self.workspace.close()
+        self.window.after_cancel(self.poll_id)
+        self.window.destroy()
+        # Tk debe liberarse en su hilo propietario, también al cerrar con trabajadores.
+        for name,value in list(vars(self).items()):
+            if isinstance(value,(tk.Misc,tk.Variable)):setattr(self,name,None)
+        gc.collect()
     def run_forever(self):self.window.mainloop()

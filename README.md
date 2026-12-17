@@ -1,10 +1,10 @@
-# N · Coordinador de agentes gratuitos
+# N · Agente coordinador gratuito
 
-Primera versión de N, sucesor independiente de L. Interfaz de texto en Python/Tkinter, sin sintetizador, reconocimiento de voz, Ollama ni modelos locales. No carga motores de IA en la computadora.
+N es un proyecto independiente de L. Funciona con modelos gratuitos en línea y una interfaz de texto ligera, sin voz, Ollama ni modelos locales.
 
 ## Abrir
 
-Ubuntu con Python 3.12 y Tkinter (`python3-tk`):
+En Ubuntu, Python 3.12 y Tkinter (`python3-tk`):
 
 ```bash
 python3 main.py
@@ -12,44 +12,63 @@ python3 main.py
 ./run_n.sh
 ```
 
-La aplicación no hace consultas de IA al iniciarse. En Ajustes puedes configurar una clave de OpenRouter. Si existe `~/L/config/openrouter_api_key`, puede utilizarla localmente sin copiarla ni modificar L. También admite la variable `OPENROUTER_API_KEY`.
+Para ejecutar comprobaciones de código hacen falta `bubblewrap` y `prlimit` (paquetes Ubuntu `bubblewrap` y `util-linux`). N no ejecuta código sin aislamiento si estos componentes faltan o no funcionan. No instala dependencias por su cuenta.
 
-## Trabajo con el equipo
+Configura una clave de OpenRouter desde Ajustes. También puede utilizar la conexión local de `~/L/config/openrouter_api_key` sin copiarla ni modificar L, o la variable `OPENROUTER_API_KEY`. No hace consultas de IA al arrancar.
 
-1. Describe el objetivo en Equipo de agentes.
-2. Pulsa Preparar equipo. N propone entre uno y cuatro encargos independientes.
-3. Revisa los encargos y, si lo necesitas, edítalos antes de ejecutar.
-4. Ejecuta con uno o dos subagentes simultáneos. Ves sus estados y resultados individuales.
-5. N reúne los resultados en un informe. Puedes guardarlo en Markdown, detener el trabajo y recuperar tareas guardadas.
+## Archivos y código: uso
 
-Esta versión de los subagentes analiza y redacta: no ejecuta comandos, abre aplicaciones, navega por sitios ni edita archivos externos. El contenido generado debe revisarse; N no afirma verificar fuentes que no ha consultado. Los informes solo se exportan al pulsar Guardar Markdown, dentro de `planes/`.
+1. Pulsa **Elegir proyecto** y selecciona la carpeta concreta con la que quieres trabajar. Aceptar permite leer sus archivos de texto aptos y enviarlos a modelos remotos.
+2. Pide una tarea en el chat, por ejemplo: «Crea una calculadora en Python y sus pruebas». O prepara un equipo en **Equipo de agentes**, revisa sus encargos y ejecútalo.
+3. Para cada escritura, N muestra el cambio completo y pide **Autorizar esta acción**. Esa autorización no concede permiso para las siguientes.
+4. Para comprobar código, N muestra los argumentos del comando y los archivos incluidos en una copia temporal. Revisa y autoriza la comprobación.
+5. Revisa los recibos: archivos realmente escritos, huellas de contenido, salidas de pruebas y errores. Puedes exportar el informe a Markdown.
+
+En esta versión se pueden listar carpetas, leer texto UTF-8 de hasta 128 KB, crear y actualizar archivos de texto y ejecutar comandos de **Python 3**. No se proporcionan shell, sudo, instaladores, publicación en Git ni acceso general a aplicaciones. Las rutas son relativas al proyecto; no se siguen enlaces simbólicos ni duros.
+
+Las ediciones requieren el hash de la versión leída; si el archivo cambió durante la revisión, la propuesta se rechaza. Los originales de los cambios aprobados y un registro de acciones se guardan de forma privada en `data/tool_actions/`. No hay borrado de archivos ni reversión automática. **Detener impide continuar, pero no deshace las escrituras que ya autorizaste.**
+
+## Comprobaciones aisladas
+
+El código se ejecuta con bubblewrap en una copia temporal de los archivos de texto permitidos del proyecto:
+
+- Sin acceso a la carpeta personal, claves de API, micrófono, navegador ni red.
+- Sin modificar los archivos del proyecto original durante una comprobación.
+- Con tiempo máximo de 25 segundos, límite de salida de 64 KB y límites por proceso de memoria virtual, CPU, archivos abiertos y tamaño de archivo.
+- Se recopilan los procesos al terminar, cancelar o superar los límites.
+
+Las carpetas ocultas, `.git`, `config`, `data`, `secrets`, entornos virtuales, `node_modules`, credenciales y binarios no se copian. La copia admite hasta 500 archivos de texto y 8 MB. No es un entorno de construcción universal: proyectos con dependencias externas o compilaciones grandes pueden necesitar otra configuración en una futura versión.
+
+## Subagentes
+
+N propone entre uno y cuatro encargos. Puedes revisarlos y editarlos antes de ejecutar; trabaja con uno o dos subagentes simultáneos. Los contextos contienen el objetivo y el encargo, no todo el historial.
+
+Con un proyecto seleccionado, cada subagente usa las mismas herramientas y revisiones que el coordinador. Sus cambios sobre archivos compartidos se serializan y verifican por versión. Las tareas dependientes conviene ejecutarlas con un solo trabajador. Las acciones de un subagente no conceden permisos a los otros.
+
+Cada agente dispone de hasta ocho turnos de herramientas. Si se alcanza ese límite, hay rechazos o quedan comprobaciones fallidas, el trabajo queda para revisión. Las tareas no se marcan completadas únicamente porque el modelo diga que terminó. Si se agota la cuota después de una escritura, se conserva el recibo del cambio aplicado. El trabajo guardado permite reanudar encargos pendientes sin repetir los completados.
+
+Sin seleccionar proyecto, N sigue sirviendo para conversación, análisis y redacción; no tiene acceso a archivos externos.
 
 ## Política de costo cero
 
-N consulta el catálogo oficial y acepta exclusivamente identificadores `:free` o `openrouter/free` cuyo desglose de precios publicado sea numérico, conocido y exactamente cero. Una solicitud incluye límites de precio cero y no habilita plugins de búsqueda, herramientas de pago ni rutas locales. Un catálogo vencido que no se pueda actualizar bloquea el envío.
+Se aceptan exclusivamente modelos `:free` o `openrouter/free` cuyo desglose de precios publicado sea numérico, conocido y exactamente cero. Cada solicitud utiliza límites de precio cero. No se habilitan plugins de pago, BYOK, compra de créditos ni respaldo local. Un catálogo vencido que no se pueda verificar bloquea los envíos.
 
-Cada operación prueba hasta cuatro rutas elegibles, aplica una pausa a las que fallan y muestra el modelo que responde. Si no consigue respuesta gratuita, se pausa; puedes reanudar después. Las cuotas compartidas del proveedor y la disponibilidad de internet siguen aplicando. Gratuito no significa necesariamente licencia de software libre ni disponibilidad ilimitada.
+Cada operación prueba hasta cuatro rutas gratuitas, aplica una pausa a las que fallan y muestra el modelo que responde. Si las rutas no permiten continuar, se pausa para reanudar después. Las cuotas y disponibilidad del proveedor siguen aplicando; gratuito no implica software libre ni acceso ilimitado. El código de las comprobaciones no recibe la clave ni tiene red para llamar servicios.
 
-Al detener, las respuestas que aún estén en camino se descartan y no se lanzan más solicitudes; una conexión en curso puede tardar hasta su tiempo de espera. Los trabajos guardados permiten continuar los encargos pendientes sin repetir los completados. Los contextos de los subagentes contienen únicamente el objetivo y su encargo, no todo el historial de conversación.
+## Privacidad
 
-## Privacidad y límites
+Los archivos elegidos y las salidas de herramientas enviados a modelos remotos son procesados por sus proveedores. No incluyas secretos en el código: se bloquean ubicaciones privadas y se ocultan patrones comunes de credenciales, sin prometer detección universal. La clave se guarda localmente con permisos restringidos. `data/`, `config/`, `planes/` y `proyectos/` están excluidos de Git.
 
-La clave permanece local, no se guarda en informes y no se publica. Conversaciones y objetivos enviados a modelos remotos son procesados por el proveedor; no introduzcas secretos. Se eliminan patrones comunes de credenciales antes de enviar y guardar texto, sin prometer detección universal. Los trabajos se guardan en una base privada dentro de `data/`; la conversación ordinaria solo se conserva en memoria durante la sesión.
-
-L permanece independiente. El consumo real de N depende de la interfaz, el tamaño de los textos y los trabajadores activos. No se promete un mínimo de RAM hasta medirlo.
+Los trabajos se conservan en una base privada; el chat ordinario solo se mantiene en memoria durante la sesión. L sigue independiente.
 
 ## Pruebas
 
 ```bash
 python3 -m unittest discover -s tests
+# En Ubuntu, incluidas las ventanas y ejecución aislada:
+xvfb-run -a python3 -m unittest discover -s tests
 ```
 
-Se comprueban los bloqueos de precios, rotación, cuotas, cancelación, aislamiento de contextos, reanudación y persistencia sin invocar modelos de pago.
+Las pruebas de cuotas y precios son simuladas; no se provoca un cobro para comprobar una ruta de pago. Se verificó además un modelo gratuito creando archivos Python y ejecutando unittest con resultado correcto en un proyecto temporal autorizado para esa prueba.
 
-[Catálogo de modelos](https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties) · [Límites de precio por proveedor](https://openrouter.ai/docs/guides/routing/provider-selection)
-
-## Estado de esta primera versión
-
-Verificación del 16 de diciembre de 2026: **17 pruebas correctas**, incluida una prueba de interfaz en pantalla virtual. Se comprobó una respuesta remota real y un equipo real de dos subagentes con revisión final usando rutas gratuitas verificadas. La aplicación mantiene una sola instancia.
-
-Las pruebas de rotación, agotamiento de cuota y bloqueo de precios usan respuestas simuladas: no se provocan cobros para comprobar una ruta de pago. La medición de memoria de arranque de la instalación de desarrollo no equivale a un requisito mínimo para todos los equipos.
+[Catálogo oficial](https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties) · [Límites de precio por proveedor](https://openrouter.ai/docs/guides/routing/provider-selection)

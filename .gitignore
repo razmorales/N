@@ -9,3 +9,5 @@ planes/
 *.key
 *.pem
 *.log
+proyectos/
+backups/

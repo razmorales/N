@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """N: agente coordinador sin voz ni modelos locales. Ejecuta python3 main.py."""
-import argparse,fcntl,os
+import argparse,fcntl,os,signal
 from pathlib import Path
 
 def main():
@@ -14,6 +14,11 @@ def main():
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:print('N ya está abierto.');return 0
         from n_core.ui import App
-        App(root,demo=args.demo).run_forever()
+        app=App(root,demo=args.demo)
+        def close_requested(*_args):
+            if not app.closed:app.window.after(0,app.close)
+        signal.signal(signal.SIGTERM,close_requested)
+        signal.signal(signal.SIGINT,close_requested)
+        app.run_forever()
     return 0
 if __name__=='__main__':raise SystemExit(main())
