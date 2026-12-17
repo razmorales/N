@@ -5,7 +5,7 @@ from n_core.router import redact
 
 LIMIT=40
 WAITING={'En espera','Lista'}
-ACTIVE={'Cambiando modelo','Trabajando','Consultando modelo','Leyendo archivos','Preparando cambio','Escribiendo archivo','Ejecutando prueba'}
+ACTIVE={'Corrigiendo formato','Corrigiendo','Cambiando modelo','Trabajando','Consultando modelo','Leyendo archivos','Preparando cambio','Escribiendo archivo','Ejecutando prueba'}
 ATTENTION={'Revisar','Pausada','Rechazada','Esperando autorización'}
 
 def apply_event(job,event):
@@ -38,7 +38,7 @@ def summary(job):
     states=[visible(t)[0] for t in job['tasks']];total=len(states);done=states.count('Completada')
     labels=[f'{done} de {total} terminados']
     for count,label in [(sum(s in ACTIVE for s in states),'trabajando'),(states.count('Esperando autorización'),'esperando tu autorización'),
-                        (sum(s in WAITING for s in states),'por empezar'),(sum(s in ('Revisar','Pausada','Rechazada') for s in states),'para revisar')]:
+                        (states.count('Esperando cuota'),'esperando cuota gratuita'),(sum(s in WAITING for s in states),'por empezar'),(sum(s in ('Revisar','Pausada','Rechazada') for s in states),'para revisar')]:
         if count:labels.append(f'{count} {label}')
     return ' · '.join(labels),done,max(total,1)
 
@@ -83,4 +83,6 @@ def detail_text(task,mode='activity'):
             lines.append(stamp+' · '+item['state']+' · '+item['detail'])
         if not task.get('activity'):lines.append('El encargo aún no ha empezado.')
         lines+=['','ENCARGO',task['task']]
+        if task.get('files'):lines+=['','ARCHIVOS REQUERIDOS',*task['files']]
+        if task.get('checks'):lines+=['','COMPROBACIONES REQUERIDAS',*(' '.join(argv) for argv in task['checks'])]
     return '\n'.join(lines)

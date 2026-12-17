@@ -48,3 +48,16 @@ class TestCoordination(unittest.TestCase):
  def test_saved_state_redacts_credentials(self):
   job=self.c.prepare('Clave sk-or-v1-'+'x'*40,threading.Event())
   self.assertNotIn('x'*40,json.dumps(self.store.load(job['id'])))
+
+class TestIndependentFailures(unittest.TestCase):
+ def test_one_unavailable_agent_does_not_cancel_an_independent_agent(self):
+  class Router:
+   def complete(self,messages,*a,**kw):
+    if 'Falla' in messages[0]['content']:raise Unavailable('Ruta temporalmente no disponible')
+    return 'Encargo resuelto','test:free'
+  with tempfile.TemporaryDirectory() as tmp:
+   store=Store(Path(tmp));events=[];cancel=threading.Event()
+   tasks=[{'id':str(i),'role':role,'task':'Analizar','status':'Lista','result':'','model':''} for i,role in enumerate(('Falla','Continúa'))]
+   job={'id':'independent','goal':'Dos análisis independientes','tasks':tasks,'status':'Preparado','summary':''}
+   out=Coordinator(Router(),store,lambda *e:events.append(e)).run(job,cancel,2)
+   self.assertFalse(cancel.is_set());self.assertEqual(out['tasks'][0]['status'],'Pausada');self.assertEqual(out['tasks'][1]['status'],'Completada')

@@ -2,6 +2,7 @@
 import copy,gc,json,os,queue,threading,tkinter as tk
 from tkinter import ttk,messagebox,simpledialog,filedialog
 from pathlib import Path
+from n_core.providers import Connections
 from n_core.router import Router,Unavailable,Cancelled,redact
 from n_core.store import Store
 from n_core.agents import Coordinator,SYSTEM,report
@@ -14,7 +15,7 @@ BG='#101318';PANEL='#191e26';INK='#e9edf3';SOFT='#a4adbb';ACCENT='#a8d4ff'
 class App:
     def __init__(self,root,demo=False):
         self.project=Path(root);self.demo=demo;self.store=Store(root)
-        self.events=queue.Queue();self.router=Router(root,emit=lambda text:self.events.put(('route',text)))
+        self.events=queue.Queue();self.router=Connections(root,emit=lambda text:self.events.put(('route',text)))
         self.coordinator=Coordinator(self.router,self.store,lambda *event:self.events.put(event))
         self.workspace=None;self.approval_queue=[];self.approval_dialog=None;self.worker_threads=[]
         self.detail_mode='activity';self._shown_text=None
@@ -27,7 +28,7 @@ class App:
         style.configure('Treeview.Heading',background='#263140',foreground=INK)
         head=tk.Frame(self.window,bg=BG);self.header=head;head.pack(fill='x',padx=20,pady=(10,8))
         tk.Label(head,text='N',bg=BG,fg=INK,font=('DejaVu Serif',30,'bold')).pack(side='left',padx=(0,15))
-        tk.Label(head,text='TU EQUIPO, PASO A PASO\nModelos en línea con precio cero verificado',justify='left',bg=BG,fg=SOFT,font=('DejaVu Sans',11)).pack(side='left')
+        tk.Label(head,text='TU EQUIPO, PASO A PASO\nConexiones gratuitas · sin modelos locales',justify='left',bg=BG,fg=SOFT,font=('DejaVu Sans',11)).pack(side='left')
         project_bar=tk.Frame(self.window,bg=BG);self.project_bar=project_bar;project_bar.pack(fill='x',padx=20,pady=(0,8))
         self.button(project_bar,'Ajustes',self.settings).pack(side='right')
         self.button(project_bar,'Elegir proyecto…',self.choose_project).pack(side='left')
@@ -206,7 +207,7 @@ class App:
             if ident not in wanted:self.table.delete(ident)
         for task in self.job['tasks']:
             state,detail,model=visible(task);values=(task['role'],state,detail,model or '—')
-            tag='working' if state in ACTIVE else 'waiting' if state=='Esperando autorización' else 'done' if state=='Completada' else 'attention' if state in ('Revisar','Pausada','Rechazada') else 'queued'
+            tag='working' if state in ACTIVE else 'waiting' if state in ('Esperando autorización','Esperando cuota') else 'done' if state=='Completada' else 'attention' if state in ('Revisar','Pausada','Rechazada') else 'queued'
             if not self.table.exists(task['id']):self.table.insert('', 'end',iid=task['id'],values=values,tags=(tag,))
             elif tuple(self.table.item(task['id'],'values'))!=values:self.table.item(task['id'],values=values,tags=(tag,))
         text,done,total=summary(self.job);self.team_summary.set(text);self.progress.configure(maximum=total,value=done)
@@ -221,7 +222,7 @@ class App:
         task=next(t for t in self.job['tasks'] if t['id']==selected[0])
         value=simpledialog.askstring('Editar encargo','¿Qué debe entregar este subagente?',initialvalue=task['task'],parent=self.window)
         if value and value.strip() and len(value)<=2500:
-            task.update(task=redact(value.strip()),status='Lista',result='',model='');self.job.update(summary='',status='Preparado')
+            task.update(task=redact(value.strip()),status='Lista',result='',model='',actions=[],files=[],checks=[]);self.job.update(summary='',status='Preparado')
             seq=max(self.job.get('activity_seq',0),task.get('live',{}).get('seq',0))+1
             import time
             apply_event(self.job,{'job_id':self.job['id'],'task_id':task['id'],'seq':seq,'time':time.time(),'state':'Lista','detail':'Encargo actualizado; listo para volver a empezar.','model':''})
@@ -264,22 +265,29 @@ class App:
     def settings(self):
         if self.busy:return self.status.set('Espera o detén el trabajo antes de cambiar la conexión.')
         dialog=tk.Toplevel(self.window);dialog.title('Conexión gratuita');dialog.configure(bg=PANEL)
-        tk.Label(dialog,text='N usa OpenRouter. Solo admite modelos con precio cero verificable.\nSi existe la conexión local de L, puede utilizar su clave sin copiarla.\nLa clave no se incluye en planes, informes ni GitHub.',bg=PANEL,fg=INK,justify='left',padx=16,pady=14).pack()
-        tk.Label(dialog,text='Clave propia de N (opcional)',bg=PANEL,fg=SOFT).pack(anchor='w',padx=16)
-        entry=tk.Entry(dialog,show='•',width=62,bg=BG,fg=INK,insertbackground=INK);entry.pack(padx=16,pady=8)
+        tk.Label(dialog,text='Conexiones de N: Groq Free primero y OpenRouter como respaldo.\nOpenRouter solo permite rutas de precio cero verificable.\nGroq exige una cuenta Free sin facturación: N no puede comprobar tu plan por API.\nSi cambias a un plan de pago, desactiva esta conexión antes de usar N.\nLas claves se guardan solo en esta computadora.',bg=PANEL,fg=INK,justify='left',padx=16,pady=14).pack()
+        entries={}
+        for label,name in [('Clave OpenRouter (opcional; puede usar la de L)','openrouter_api_key'),('Clave Groq (opcional)','groq_api_key')]:
+            tk.Label(dialog,text=label,bg=PANEL,fg=SOFT).pack(anchor='w',padx=16)
+            entry=tk.Entry(dialog,show='•',width=62,bg=BG,fg=INK,insertbackground=INK);entry.pack(padx=16,pady=8);entries[name]=entry
+        enabled=tk.BooleanVar(value=self.router.groq.enabled() if isinstance(self.router,Connections) else False)
+        tk.Checkbutton(dialog,text='Mi cuenta de Groq está en Free y no tiene facturación. Habilitar Groq.',variable=enabled,bg=PANEL,fg=INK,selectcolor=BG,activebackground=PANEL).pack(padx=16,pady=8)
         def save():
-            value=entry.get().strip()
-            if value:
-                if any(c.isspace() for c in value):return messagebox.showerror('Clave no válida','La clave no debe contener espacios.',parent=dialog)
-                folder=self.project/'config'
-                if folder.is_symlink():return
-                folder.mkdir(mode=0o700,exist_ok=True);folder.chmod(0o700);path=folder/'openrouter_api_key'
+            values={name:entry.get().strip() for name,entry in entries.items()}
+            if any(any(c.isspace() for c in value) for value in values.values()):return messagebox.showerror('Clave no válida','Las claves no deben contener espacios.',parent=dialog)
+            folder=self.project/'config'
+            if folder.is_symlink():return
+            folder.mkdir(mode=0o700,exist_ok=True);folder.chmod(0o700)
+            values['groq_free_enabled']='free-no-billing' if enabled.get() else 'disabled'
+            for name,value in values.items():
+                if not value:continue
+                path=folder/name
                 if path.is_symlink():return
                 fd=os.open(path,os.O_CREAT|os.O_WRONLY|os.O_TRUNC|os.O_NOFOLLOW,0o600)
                 with os.fdopen(fd,'w') as file:file.write(value+'\n')
                 path.chmod(0o600)
             dialog.destroy();self.launch(lambda cancel:len(self.router.models(refresh=True)),'connection')
-        self.button(dialog,'Guardar y comprobar catálogo',save).pack(pady=12)
+        self.button(dialog,'Guardar y comprobar conexión',save).pack(pady=12)
     def stop_work(self):
         self.cancel.set();self.status.set('Deteniendo… La solicitud en curso puede tardar hasta su tiempo de espera; no se iniciarán más tareas.')
     def poll(self):
@@ -306,7 +314,7 @@ class App:
                 if self.table.exists(ident):self.table.set(ident,'status',status)
             elif kind=='updated':updated_job=data
             elif kind in ('route','status'):self.status.set(data)
-            elif kind=='connection':self.status.set(str(data)+' modelos gratuitos verificables en el catálogo. Las cuotas se comprueban al solicitar una respuesta.')
+            elif kind=='connection':self.status.set(str(data)+' modelos disponibles en tus conexiones. Cada proveedor aplica sus cuotas gratuitas.')
             elif kind=='error':self.status.set(data);self.write('Aviso',data)
             elif kind=='idle':self.busy=False;self.controls();self.refresh()
         if updated_job and self.job and self.job['id']==updated_job:

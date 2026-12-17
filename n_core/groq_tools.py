@@ -1,0 +1,64 @@
+"""Adaptador de funciones nativas: solo produce las órdenes que N ya valida y autoriza."""
+import json
+from n_core.context import FEEDBACK
+
+SPECS={
+ 'list_files':('Listar una carpeta autorizada',{'path':{'type':'string'}}),
+ 'read_file':('Leer texto y su hash actual antes de editar',{'path':{'type':'string'}}),
+ 'write_file':('Proponer contenido completo. N exige autorización y verifica la versión',{'path':{'type':'string'},'content':{'type':'string'},'expected_sha256':{'type':'string'}}),
+ 'run':('Proponer una comprobación Python aislada. N exige autorización',{'argv':{'type':'array','items':{'type':'string'}}}),
+ 'finish':('Entregar informe final. N comprobará los archivos y pruebas requeridos',{'report':{'type':'string'}})}
+
+def definitions():
+ return [{'type':'function','function':{'name':name,'description':description,'parameters':{'type':'object','properties':properties,'required':list(properties),'additionalProperties':False}}} for name,(description,properties) in SPECS.items()]
+
+def reply(message):
+ calls=message.get('tool_calls',[])
+ if not calls:return message.get('content','')
+ if not isinstance(calls,list) or not 1<=len(calls)<=4:raise ValueError('Número de funciones no válido')
+ actions=[];final=None
+ for call in calls:
+  fn=call.get('function',{});name=fn.get('name');args=json.loads(fn.get('arguments',''))
+  if name not in SPECS or not isinstance(args,dict) or set(args)!=set(SPECS[name][1]):raise ValueError('Función o argumentos fuera del contrato de N')
+  if name=='finish':final=args['report']
+  else:actions.append({'action':name,**args})
+ if final is not None:
+  if actions or len(calls)!=1:raise ValueError('No mezcles cierre y acciones')
+  data={'final':final}
+ elif len(actions)==1:data=actions[0]
+ else:data={'actions':actions}
+ from n_core.tool_agent import parse_reply
+ text=json.dumps(data,ensure_ascii=False);parse_reply(text)
+ return text
+
+def messages(rows):
+ """Reconstruir resultados nativos desde el historial textual y recibos confirmados de N."""
+ from n_core.tool_agent import parse_reply
+ out=[];waiting=[]
+ for index,row in enumerate(rows):
+  text=row['content'];role=row['role']
+  if role=='system':
+   text=text.replace('Las herramientas se solicitan como TEXTO JSON, no como llamadas nativas a funciones, python, browser o canales de ejecución del proveedor. Responde SOLO con un objeto JSON por turno:', 'Usa exclusivamente las funciones proporcionadas de N. No hay python ni browser remotos. Para terminar llama finish con tu informe; N verificará sus criterios. Los ejemplos muestran argumentos de esas funciones:')
+  if role=='assistant':
+   try:data=parse_reply(text)
+   except Exception:data=None
+   if data:
+    requests=data.get('actions',[data]);calls=[]
+    for number,request in enumerate(requests):
+     if 'final' in request:name='finish';args={'report':request['final']}
+     else:name=request['action'];args={k:v for k,v in request.items() if k!='action'}
+     ident=f'n_{index}_{number}';calls.append({'id':ident,'type':'function','function':{'name':name,'arguments':json.dumps(args,ensure_ascii=False)}})
+    waiting=[call['id'] for call in calls];out.append({'role':'assistant','content':None,'tool_calls':calls});continue
+  if role=='user' and waiting:
+   try:payload=json.loads(text[len(FEEDBACK):]) if text.startswith(FEEDBACK) else {'error':text}
+   except (ValueError,TypeError):payload={'error':'Resultado no interpretable; ninguna acción adicional está autorizada.'}
+   results=payload.get('results') if isinstance(payload,dict) else None
+   for number,ident in enumerate(waiting):
+    result=results[number] if isinstance(results,list) and number<len(results) else {'not_executed':True,'reason':'La tanda se interrumpió; no se ejecutó esta acción.'} if isinstance(results,list) else payload
+    out.append({'role':'tool','tool_call_id':ident,'content':json.dumps(result,ensure_ascii=False)})
+   waiting=[];continue
+  out.append({'role':role,'content':text})
+ if waiting:
+  # Nunca enviar llamadas sin sus resultados. Un historial incompleto no autoriza inventarlos.
+  raise ValueError('El historial de herramientas está incompleto.')
+ return out

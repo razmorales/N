@@ -101,6 +101,8 @@ class Workspace:
     def read_file(self,path):
         with self.lock:text,digest,_=self._read(path)
         return {'path':path,'sha256':digest,'content':redact(text[:24_000]),'truncated':len(text)>24_000}
+    def versions(self,paths):
+        with self.lock:return {path:self._read(path,missing=True)[1] for path in paths}
     def audit(self,event,**fields):
         raw=(json.dumps({'time':time.time(),'event':event,**fields},ensure_ascii=False)+'\n').encode()
         with self.lock:
@@ -174,8 +176,9 @@ class Workspace:
                     if total>8_000_000 or count>500:raise ToolError('Selecciona un proyecto más pequeño: la copia admite 500 archivos y 8 MB de texto.')
                     (dest/name).write_text(text);(dest/name).chmod(mode & 0o777)
         with self.lock:copy_tree((),target,0)
-    def run(self,argv,approve,cancel,timeout=25):
+    def run(self,argv,approve,cancel,timeout=25,watch_paths=()):
         if not isinstance(argv,list) or not 1<=len(argv)<=24 or any(not isinstance(x,str) or len(x)>1000 or '\x00' in x for x in argv):raise ToolError('El comando debe ser una lista de argumentos válida.')
+        for path in watch_paths:self.parts(path)
         allowed={'python3':'/usr/bin/python3'}
         if argv[0] not in allowed or not Path(allowed[argv[0]]).is_file():raise ToolError('Esta versión admite comandos de python3; no admite shell, instaladores ni sudo.')
         if not shutil.which('bwrap') or not shutil.which('prlimit'):raise ToolError('Falta el aislamiento de código de Ubuntu (bubblewrap y prlimit). No se ejecutará sin aislamiento.')
@@ -188,6 +191,8 @@ class Workspace:
             for file in sorted(snapshot.rglob('*')):
                 if file.is_file():manifest.append(str(file.relative_to(snapshot))+': '+hashlib.sha256(file.read_bytes()).hexdigest())
             digest=hashlib.sha256('\n'.join(manifest).encode()).hexdigest()
+            hashes=dict(line.rsplit(': ',1) for line in manifest)
+            checked_files={path:hashes.get(path,'missing') for path in watch_paths}
             proposal=Proposal(ident,'run','Ejecutar comprobación',
                 'Proyecto: '+str(self.root)+'\nComando (argumentos exactos):\n'+json.dumps(argv,ensure_ascii=False)+
                 '\n\nSe ejecuta sobre una copia temporal del proyecto, sin red ni claves.\nLos archivos del proyecto original no se modifican.\nTiempo máximo: '+str(timeout)+' s.\nCopia: '+digest+'\n\nArchivos incluidos:\n'+'\n'.join(x.split(': ')[0] for x in manifest))
@@ -228,7 +233,7 @@ class Workspace:
                 try:os.killpg(process.pid,signal.SIGKILL)
                 except ProcessLookupError:pass
                 process.wait(timeout=3);process.stdout.close()
-            result={'exit_code':process.returncode,'status':reason,'output':redact(output[:64000].decode(errors='replace')),'snapshot_sha256':digest}
+            result={'exit_code':process.returncode,'status':reason,'output':redact(output[:64000].decode(errors='replace')),'snapshot_sha256':digest,'checked_files':checked_files}
             self.audit('executed',id=ident,command=argv,status=reason,exit_code=process.returncode,snapshot=digest)
             if cancel.is_set():raise Cancelled('Comprobación detenida.')
             return result

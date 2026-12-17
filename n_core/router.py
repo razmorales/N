@@ -1,5 +1,6 @@
 """Modelos remotos con precio cero verificado; nunca usa Ollama ni rutas de pago."""
 from decimal import Decimal, InvalidOperation
+from datetime import datetime
 from contextlib import contextmanager
 import json, os, re, threading, time
 from pathlib import Path
@@ -7,10 +8,12 @@ import urllib.request, urllib.error
 
 class Unavailable(RuntimeError): pass
 class Cancelled(RuntimeError): pass
+class DailyLimit(Unavailable): pass
+class CostViolation(Unavailable): pass
 
 
 def redact(text):
-    text=re.sub(r'\b(?:sk-or-v1-|sk-|ghp_|gho_)[A-Za-z0-9_-]{12,}','[credencial omitida]',str(text))
+    text=re.sub(r'\b(?:sk-or-v1-|sk-|ghp_|gho_|gsk_|AIza)[A-Za-z0-9_-]{12,}','[credencial omitida]',str(text))
     return re.sub(r'(?i)\bBearer\s+[A-Za-z0-9._-]+','Bearer [omitido]',text)
 
 
@@ -32,12 +35,21 @@ class Router:
         self.opener=urllib.request.build_opener(NoRedirect())
         self.transport=transport or self._request
         self.lock=threading.Lock();self.slots=threading.BoundedSemaphore(2)
-        self.catalog=[];self.checked=0;self.preferred=None;self.cooldown={};self.route_local=threading.local()
+        self.catalog=[];self.checked=0;self.preferred=None;self.cooldown={};self.route_local=threading.local();self.daily_reset=0
     @contextmanager
     def observe_routes(self,callback):
         previous=getattr(self.route_local,'callback',None);self.route_local.callback=callback
         try:yield
         finally:self.route_local.callback=previous
+    @contextmanager
+    def observe_waits(self,callback):
+        previous=getattr(self.route_local,'wait_callback',None);self.route_local.wait_callback=callback
+        try:yield
+        finally:self.route_local.wait_callback=previous
+    def wait_notice(self,detail,state='Esperando cuota'):
+        self.emit(detail)
+        callback=getattr(self.route_local,'wait_callback',None)
+        if callback:callback(state,detail)
     def route_notice(self,name):
         self.emit('Probando modelo gratuito: '+name)
         callback=getattr(self.route_local,'callback',None)
@@ -49,6 +61,20 @@ class Router:
             for name in (route,model,'openrouter/free'):
                 if name in self.catalog:self.cooldown[name]=time.monotonic()+300
             if self.preferred in (route,model):self.preferred=None
+    def quota_message(self):
+        when=datetime.fromtimestamp(self.daily_reset).astimezone().strftime('%d/%m %H:%M %Z') if self.daily_reset else 'el próximo reinicio de cuota'
+        return 'Se agotó la cuota diaria gratuita de la cuenta. Cambiar de modelo no evita este límite. Reanuda después de '+when+'. N no habilitará rutas de pago.'
+    def account_limit(self,data):
+        error=data.get('error',{}) if isinstance(data,dict) else {}
+        metadata=error.get('metadata',{}) if isinstance(error,dict) else {}
+        if not isinstance(metadata,dict):metadata={}
+        message=str(error.get('message','')) if isinstance(error,dict) else ''
+        if metadata.get('limit_source')!='openrouter_free_tier_daily' and 'free-models-per-day' not in message:return
+        headers=metadata.get('headers',{})
+        try:reset=float(headers.get('X-RateLimit-Reset',0))/1000
+        except (ValueError,TypeError,AttributeError):reset=0
+        with self.lock:self.daily_reset=reset if time.time()<reset<time.time()+172800 else time.time()+60
+        raise DailyLimit(self.quota_message())
     def key(self):
         value=os.environ.get('OPENROUTER_API_KEY','').strip()
         if value:return value
@@ -83,6 +109,7 @@ class Router:
     def complete(self,messages,cancel=None,max_tokens=1200):
         cancel=cancel or threading.Event()
         if cancel.is_set():raise Cancelled('Trabajo detenido.')
+        if self.daily_reset>time.time():raise DailyLimit(self.quota_message())
         key=self.key();names=self.models()
         with self.lock:
             preferred=self.preferred
@@ -107,11 +134,12 @@ class Router:
                     data=self.transport('https://openrouter.ai/api/v1/chat/completions',payload,key)
                     if cancel.is_set():raise Cancelled('Trabajo detenido.')
                     if 'error' in data:
+                        self.account_limit(data)
                         code=int(data['error'].get('code',503));raise urllib.error.HTTPError('',code,'',None,None)
                     choice=data['choices'][0];text=choice['message'].get('content','')
                     if not isinstance(text,str) or not text.strip():raise ValueError('Respuesta vacía')
                     cost=data.get('usage',{}).get('cost')
-                    if cost is not None and Decimal(str(cost))!=0:raise Unavailable('El servicio reportó un importe inesperado. Se detuvo el trabajo; revisa tu cuenta antes de continuar.')
+                    if cost is not None and Decimal(str(cost))!=0:raise CostViolation('El servicio reportó un importe inesperado. Se detuvo el trabajo; revisa tu cuenta antes de continuar.')
                     if choice.get('finish_reason') not in (None,'stop'):
                         text+='\n\n[La respuesta quedó incompleta; revisa antes de usarla.]'
                     reported=data.get('model')
@@ -119,6 +147,9 @@ class Router:
                         self.preferred=reported if isinstance(reported,str) and reported in self.catalog and self.cooldown.get(reported,0)<=time.monotonic() else name
                     return redact(text),str(data.get('model',name))
                 except urllib.error.HTTPError as error:
+                    if error.code==429:
+                        try:self.account_limit(json.loads(error.read(12000)))
+                        except (ValueError,OSError):pass
                     if error.code in (401,402):raise Unavailable('La conexión o cuota de la cuenta no permite continuar. Revisa Ajustes; N no habilitará rutas de pago.') from None
                     with self.lock:self.cooldown[name]=time.monotonic()+60
                 except (OSError,ValueError,KeyError,IndexError,TypeError):

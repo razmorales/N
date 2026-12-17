@@ -1,0 +1,142 @@
+"""Conexión directa opcional a Groq Free y respaldo OpenRouter de precio cero."""
+from contextlib import contextmanager
+import json,os,threading,time,urllib.error
+from n_core import groq_tools
+from n_core.router import Router,Unavailable,Cancelled,CostViolation,redact
+
+GROQ_MODELS=('openai/gpt-oss-120b','qwen/qwen3.8-27b','openai/gpt-oss-20b')
+
+class GroqFree(Router):
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs);self.plain_models=set();self.cooldown_kind={}
+    def enabled(self):
+        flag=self.root/'config/groq_free_enabled'
+        return flag.is_file() and not flag.is_symlink() and flag.read_text().strip()=='free-no-billing'
+    def key(self):
+        if not self.enabled():raise Unavailable('Groq está desactivado. Confirma que la cuenta está en Free, sin facturación, desde Ajustes.')
+        path=self.root/'config/groq_api_key'
+        value=path.read_text().strip() if path.is_file() and not path.is_symlink() else os.environ.get('GROQ_API_KEY','').strip()
+        if not value:raise Unavailable('Falta la clave de Groq Free en Ajustes.')
+        return value
+    def models(self,refresh=False):
+        self.key()
+        with self.lock:
+            if not refresh and self.catalog and time.monotonic()-self.checked<120:return list(self.catalog)
+            self.catalog=[];self.checked=0
+            try:data=self.transport('https://api.groq.com/openai/v1/models',key=self.key())
+            except Exception:raise Unavailable('No pude verificar los modelos disponibles en Groq Free.') from None
+            available={row.get('id') for row in data.get('data',[]) if isinstance(row,dict)}
+            self.catalog=[name for name in GROQ_MODELS if name in available];self.checked=time.monotonic()
+            if not self.catalog:raise Unavailable('Groq no ofrece los modelos abiertos permitidos para esta conexión. No se elegirá otro modelo automáticamente.')
+            return list(self.catalog)
+    def completion_request(self,payload,key):
+        url='https://api.groq.com/openai/v1/chat/completions'
+        try:return self.transport(url,payload,key)
+        except urllib.error.HTTPError as error:
+            if error.code!=400 or 'response_format' not in payload:raise
+            try:
+                detail=json.loads(error.read(12000)).get('error',{});code=detail.get('code');message=redact(str(detail.get('message','')))[:250]
+            except (ValueError,AttributeError):code=None;message=''
+            if code not in ('json_validate_failed','tool_use_failed','output_parse_failed'):raise Unavailable('Groq rechazó los parámetros de la solicitud ('+str(code)+'): '+message) from None
+            # El JSON mode es auxiliar: la validación local y las autorizaciones siguen siendo obligatorias.
+            self.wait_notice('Groq rechazó su modo JSON; se reintentará una vez con validación local estricta de las acciones.','Corrigiendo formato')
+            with self.lock:self.plain_models.add(payload['model'])
+            retry=dict(payload);retry.pop('response_format')
+            return self.transport(url,retry,key)
+    def wait_capacity(self,cancel,deadline):
+        with self.lock:until=min((self.cooldown.get(name,0) for name in self.catalog),default=0)
+        delay=max(0,until-time.monotonic())
+        if delay<=0:return
+        if delay>deadline-time.monotonic():raise Unavailable('La cuota gratuita de Groq requiere una pausa más larga. Reanuda después; no se usarán modelos de pago.')
+        with self.lock:quota=any(self.cooldown_kind.get(name)=='quota' for name in self.catalog if self.cooldown.get(name,0)>time.monotonic())
+        self.wait_notice('Groq espera '+str(max(1,int(delay)+1))+' s para '+('renovar su cuota gratuita' if quota else 'reintentar una respuesta del servicio')+'; puedes detener el trabajo.','Esperando cuota' if quota else 'Esperando servicio')
+        if cancel.wait(delay):raise Cancelled('Trabajo detenido durante la espera de cuota.')
+    def complete(self,messages,cancel=None,max_tokens=1200):
+        cancel=cancel or threading.Event()
+        if cancel.is_set():raise Cancelled('Trabajo detenido.')
+        key=self.key();names=self.models()
+        clean=[{'role':m['role'],'content':redact(m['content'])} for m in messages if m['role'] in ('system','user','assistant')]
+        if sum(len(m['content']) for m in clean)>45000:raise Unavailable('El contexto es demasiado largo; divide el encargo.')
+        native=any('HERRAMIENTAS REALES' in m['content'] for m in clean if m['role']=='system')
+        wire=groq_tools.messages(clean) if native else clean
+        while not self.slots.acquire(timeout=.1):
+            if cancel.is_set():raise Cancelled('Trabajo detenido.')
+        try:
+            deadline=time.monotonic()+90
+            for retry_round in range(3):
+                self.wait_capacity(cancel,deadline)
+                with self.lock:
+                    candidates=[name for name in names if self.cooldown.get(name,0)<=time.monotonic()]
+                    preferred='qwen/qwen3.8-27b' if native else 'openai/gpt-oss-120b' if any('SOLO JSON' in m['content'] for m in clean if m['role']=='system') else self.preferred
+                    if preferred in candidates:candidates.remove(preferred);candidates.insert(0,preferred)
+                for name in candidates[:3]:
+                    if cancel.is_set():raise Cancelled('Trabajo detenido.')
+                    self.key() # La confirmación local se puede revocar entre solicitudes.
+                    if name not in self.models():continue
+                    self.route_local.last_route=name;self.route_notice('Groq · '+name)
+                    payload={'model':name,'messages':wire,'max_completion_tokens':max_tokens,'reasoning_effort':'low','include_reasoning':False,'stream':False,'tool_choice':'none','temperature':0.2}
+                    if name.startswith('qwen/'):
+                        payload['temperature']=0.7;payload['reasoning_effort']='none';payload.pop('include_reasoning',None);payload['reasoning_format']='hidden'
+                    if native:payload.update(tools=groq_tools.definitions(),tool_choice='required',parallel_tool_calls=False)
+                    elif name not in self.plain_models and any('SOLO JSON' in m['content'] for m in clean if m['role']=='system'):
+                        payload['response_format']={'type':'json_object'}
+                    try:
+                        data=self.completion_request(payload,key)
+                        if cancel.is_set():raise Cancelled('Trabajo detenido.')
+                        if 'error' in data:raise Unavailable('Groq no pudo completar la solicitud gratuita.')
+                        cost=data.get('usage',{}).get('cost')
+                        if cost is not None and float(cost)!=0:raise CostViolation('Groq reportó un importe inesperado. La conexión se detuvo; revisa que tu cuenta siga en Free.')
+                        choice=data['choices'][0];text=groq_tools.reply(choice['message']) if native else choice['message'].get('content','')
+                        if choice.get('finish_reason') not in (None,'stop','tool_calls'):raise ValueError('Respuesta incompleta')
+                        if not isinstance(text,str) or not text.strip():raise ValueError('Respuesta vacía')
+                        reported=data.get('model',name)
+                        if reported not in GROQ_MODELS:raise Unavailable('Groq devolvió un modelo fuera de la lista permitida.')
+                        with self.lock:self.preferred=reported
+                        return redact(text),'Groq · '+reported
+                    except urllib.error.HTTPError as error:
+                        if error.code==400:
+                            try:code=json.loads(error.read(12000)).get('error',{}).get('code')
+                            except (ValueError,AttributeError):code=None
+                            if code not in ('json_validate_failed','tool_use_failed','output_parse_failed'):raise Unavailable('Groq rechazó parámetros de la solicitud ('+str(code)+'). No es una cuota agotada.') from None
+                            with self.lock:
+                                self.plain_models.add(name);self.cooldown[name]=time.monotonic()+.5;self.cooldown_kind[name]='format'
+                            continue
+                        if error.code in (401,402,403):raise Unavailable('La conexión de Groq no permite continuar. Revisa su clave y que la cuenta siga en Free.') from None
+                        try:retry=float(error.headers.get('retry-after','60'))
+                        except (ValueError,AttributeError):retry=60
+                        with self.lock:
+                            self.cooldown[name]=time.monotonic()+max(1,min(retry,3600));self.cooldown_kind[name]='quota' if error.code==429 else 'service'
+                    except (OSError,ValueError,KeyError,IndexError,TypeError) as error:
+                        self.wait_notice('Groq: respuesta no utilizable ('+redact(str(error))[:150]+'). Se intentará otra ruta permitida.','Corrigiendo formato')
+                        with self.lock:self.cooldown[name]=time.monotonic()+3;self.cooldown_kind[name]='format'
+            raise Unavailable('Los modelos gratuitos de Groq no están disponibles o alcanzaron sus límites; el trabajo puede reanudarse.')
+        finally:self.slots.release()
+    def reject_format(self,model):super().reject_format(model.removeprefix('Groq · '))
+
+class Connections:
+    def __init__(self,root,emit=None):
+        self.openrouter=Router(root,emit=emit);self.groq=GroqFree(root,emit=emit);self.local=threading.local();self.emit=emit or (lambda text:None)
+    @contextmanager
+    def observe_routes(self,callback):
+        with self.openrouter.observe_routes(callback),self.groq.observe_routes(callback):yield
+    @contextmanager
+    def observe_waits(self,callback):
+        with self.openrouter.observe_waits(callback),self.groq.observe_waits(callback):yield
+    def reject_format(self,model):
+        provider=getattr(self.local,'provider',None)
+        if provider:provider.reject_format(model)
+    def models(self,refresh=False):
+        names=[];errors=[]
+        for provider in ([self.groq] if self.groq.enabled() else [])+[self.openrouter]:
+            try:names.extend(provider.models(refresh))
+            except Unavailable as error:errors.append(str(error))
+        if not names:raise Unavailable(' · '.join(errors))
+        return names
+    def complete(self,messages,cancel=None,max_tokens=1200):
+        errors=[]
+        for provider in ([self.groq] if self.groq.enabled() else [])+[self.openrouter]:
+            self.local.provider=provider
+            try:return provider.complete(messages,cancel,max_tokens)
+            except CostViolation:raise
+            except Unavailable as error:errors.append(str(error));self.emit(str(error))
+        raise Unavailable(' · '.join(errors))

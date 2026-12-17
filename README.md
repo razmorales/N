@@ -14,7 +14,7 @@ python3 main.py
 
 Para ejecutar comprobaciones de código hacen falta `bubblewrap` y `prlimit` (paquetes Ubuntu `bubblewrap` y `util-linux`). N no ejecuta código sin aislamiento si estos componentes faltan o no funcionan. No instala dependencias por su cuenta.
 
-Configura una clave de OpenRouter desde Ajustes. También puede utilizar la conexión local de `~/L/config/openrouter_api_key` sin copiarla ni modificar L, o la variable `OPENROUTER_API_KEY`. No hace consultas de IA al arrancar.
+Configura la conexión gratuita desde Ajustes. N admite Groq Free con Qwen 3.8 27B y GPT-OSS 120B/20B y conserva OpenRouter como respaldo. Groq solo se habilita al confirmar que la cuenta está en Free sin facturación; no existe una comprobación del plan por API y debes desactivarlo antes de cambiar a un plan de pago. No se configura ningún medio de pago ni se activan planes Developer. Configura una clave de OpenRouter desde Ajustes. También puede utilizar la conexión local de `~/L/config/openrouter_api_key` sin copiarla ni modificar L, o la variable `OPENROUTER_API_KEY`. No hace consultas de IA al arrancar.
 
 ## Archivos y código: uso
 
@@ -24,7 +24,7 @@ Configura una clave de OpenRouter desde Ajustes. También puede utilizar la cone
 4. Para comprobar código, N muestra los argumentos del comando y los archivos incluidos en una copia temporal. Revisa y autoriza la comprobación.
 5. Revisa los recibos: archivos realmente escritos, huellas de contenido, salidas de pruebas y errores. Puedes exportar el informe a Markdown.
 
-En esta versión se pueden listar carpetas, leer texto UTF-8 de hasta 128 KB, crear y actualizar archivos de texto y ejecutar comandos de **Python 3**. No se proporcionan shell, sudo, instaladores, publicación en Git ni acceso general a aplicaciones. Las rutas son relativas al proyecto; no se siguen enlaces simbólicos ni duros.
+En esta versión se pueden listar carpetas, leer texto UTF-8 de hasta 128 KB, crear y actualizar archivos de texto y ejecutar comandos de **Python 3**. No se proporcionan shell, sudo, instaladores, publicación en Git ni acceso general a aplicaciones. Las comprobaciones se ejecutan localmente en el aislamiento de N; no se habilitan herramientas de ejecución remota del proveedor. Las rutas son relativas al proyecto; no se siguen enlaces simbólicos ni duros.
 
 Las ediciones requieren el hash de la versión leída; si el archivo cambió durante la revisión, la propuesta se rechaza. Los originales de los cambios aprobados y un registro de acciones se guardan de forma privada en `data/tool_actions/`. No hay borrado de archivos ni reversión automática. **Detener impide continuar, pero no deshace las escrituras que ya autorizaste.**
 
@@ -55,9 +55,19 @@ N propone entre uno y cuatro encargos. Puedes revisarlos y editarlos antes de ej
 
 Con un proyecto seleccionado, cada subagente usa las mismas herramientas y revisiones que el coordinador. Sus cambios sobre archivos compartidos se serializan y verifican por versión. Las tareas dependientes conviene ejecutarlas con un solo trabajador. Las acciones de un subagente no conceden permisos a los otros.
 
+Para el reparto inicial, si Groq rechaza su modo JSON, N reintenta una sola vez sin ese modo auxiliar; la validación local de órdenes y las autorizaciones siguen intactas. Un rechazo de parámetros HTTP 400 no se presenta como falta de cuota. El fallo temporal de un agente no cancela a otro independiente; una cancelación del usuario o un importe inesperado sí detiene el equipo.
+
 Si un modelo devuelve órdenes con formato incorrecto, N valida los argumentos antes de ejecutar y evita temporalmente esa ruta para intentar otra gratuita. Si tampoco obtiene órdenes válidas o se agota el presupuesto, deja el encargo para revisión. El cambio no amplía los permisos de herramientas.
 
-Cada agente dispone de hasta ocho turnos y ocho acciones de herramientas. Si se alcanza ese límite, hay rechazos o quedan comprobaciones fallidas, el trabajo queda para revisión. Las tareas no se marcan completadas únicamente porque el modelo diga que terminó. Si se agota la cuota después de una escritura, se conserva el recibo del cambio aplicado. El trabajo guardado permite reanudar encargos pendientes sin repetir los completados.
+En Groq, las funciones nativas de Qwen y GPT-OSS se traducen al mismo protocolo validado de N: solo listados, lecturas, escrituras revisadas, comprobaciones Python aisladas y cierre. No se activa ejecución remota del proveedor. El contenido de razonamiento no se solicita ni se guarda.
+
+Cada agente dispone de hasta ocho turnos y ocho acciones de herramientas; los encargos con una lista estructurada de entregables admiten hasta doce turnos y doce acciones. La lista admite hasta seis archivos y dos comandos Python, y se revisa junto al encargo. Cuando existe esa lista, cada agente solo puede escribir sus entregables y ejecutar los comandos previstos para su encargo. No concede permisos: cada escritura y cada ejecución sigue necesitando su autorización concreta. Si se alcanza ese límite, hay rechazos o quedan comprobaciones fallidas, el trabajo queda para revisión. Las tareas no se marcan completadas únicamente porque el modelo diga que terminó. Si se agota la cuota después de una escritura, se conserva el recibo del cambio aplicado. El trabajo guardado permite reanudar encargos pendientes sin repetir los completados.
+
+Los encargos preparados incluyen archivos y comandos de comprobación cuando corresponda. Antes de ejecutar pruebas, N comprueba que existan los entregables. Para aceptar el cierre, exige los archivos y las comprobaciones indicadas, con salida correcta y con las mismas versiones de archivos que se aprobaron para la ejecución. Una prueba anterior a las últimas ediciones no sirve para cerrar el trabajo. Al aprobar los criterios actuales, N cierra ese encargo con sus recibos, sin otra consulta al modelo para pedirle que diga que terminó. Puedes incluir comprobaciones de referencia aportadas por ti; los agentes no pueden modificar archivos ajenos a su lista de entregables. Los errores de comandos diferentes se conservan por separado.
+
+Al reanudar se conservan los recibos y un resumen del intento anterior; las escrituras ya confirmadas no se olvidan ni se duplican en el historial. Editar el encargo descarta su lista anterior y los recibos de ejecución asociados: vuelve a preparar un equipo si necesitas una lista estructurada nueva.
+
+N distingue los límites de ruta de los límites diarios de la cuenta de OpenRouter. Si la cuenta agotó el día, muestra su hora de renovación, cuando el servicio la informa, y deja de recorrer inútilmente otros modelos. Para límites breves de Groq, espera sin bucles de CPU, permite cancelar y reintenta con hasta tres tandas de tres rutas por solicitud; no espera una renovación que quede fuera de una ventana de 90 segundos desde el primer intento, y cada envío mantiene su propio tiempo de espera acotado. Si no alcanza, conserva el trabajo para reanudar.
 
 Sin seleccionar proyecto, N sigue sirviendo para conversación, análisis y redacción; no tiene acceso a archivos externos.
 
