@@ -86,7 +86,7 @@ class ToolAgent:
                 return redact(request['final'])+'\n\n'+self.receipts(receipts),model,receipts,self.successful(receipts)
             requests=request.get('actions',[request])
             if used_actions+len(requests)>8:
-                messages.append({'role':'user','content':'Se alcanzó el presupuesto de acciones; entrega un informe final de lo que sí se hizo.'})
+                messages.append({'role':'user','content':'Quedan '+str(8-used_actions)+' acciones. Reduce la tanda a ese límite o entrega un informe final de lo que sí se hizo.'})
                 continue
             results=[]
             for number,request in enumerate(requests,1):
@@ -107,7 +107,7 @@ class ToolAgent:
                         return 'La acción fue rechazada. El trabajo se detuvo; las siguientes acciones no se ejecutaron.\n'+self.receipts(receipts),model,receipts,False
                     # Devolver el error al modelo antes de seguir con una tanda dependiente.
                     break
-            messages.append({'role':'user','content':feedback({'results':results,'not_executed':len(requests)-len(results)})})
+            messages.append({'role':'user','content':feedback({'results':results,'not_executed':len(requests)-len(results),'actions_remaining':8-used_actions})})
         return 'Se alcanzó el límite de pasos o contexto. Revisa los resultados antes de continuar.\n'+self.receipts(receipts),model,receipts,False
     @staticmethod
     def successful(items):

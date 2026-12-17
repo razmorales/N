@@ -45,9 +45,9 @@ class TestBatchAndContext(unittest.TestCase):
   runner.run('system','task',self.cancel)
   self.assertFalse((self.ws.root/'a.txt').exists());self.assertIn('"not_executed": 1',fake.messages[-1][-1]['content'])
  def test_action_budget_is_not_expanded_by_batching(self):
-  runner,_=self.runner([{'actions':self.writes()},{'actions':[{'action':'list_files','path':'.'}]*4},{'actions':[{'action':'list_files','path':'.'}]*4},{'final':'fin'}],lambda *args:True)
+  runner,_=self.runner([{'actions':self.writes()},{'actions':[{'action':'list_files','path':'.'}]*4},{'actions':[{'action':'list_files','path':'.'}]*4},{'actions':[{'action':'list_files','path':'.'}]*2},{'final':'fin'}],lambda *args:True)
   _,_,actions,_=runner.run('system','task',self.cancel)
-  self.assertEqual(len(actions),6)
+  self.assertEqual(len(actions),8)
  def test_compaction_keeps_goal_latest_exchange_and_receipts(self):
   code='x'*15000
   original=[{'role':'system','content':'rules'},{'role':'user','content':'original goal'},
