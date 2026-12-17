@@ -55,6 +55,8 @@ N propone entre uno y cuatro encargos. Puedes revisarlos y editarlos antes de ej
 
 Con un proyecto seleccionado, cada subagente usa las mismas herramientas y revisiones que el coordinador. Sus cambios sobre archivos compartidos se serializan y verifican por versión. Las tareas dependientes conviene ejecutarlas con un solo trabajador. Las acciones de un subagente no conceden permisos a los otros.
 
+Si un modelo devuelve órdenes con formato incorrecto, N valida los argumentos antes de ejecutar y evita temporalmente esa ruta para intentar otra gratuita. Si tampoco obtiene órdenes válidas o se agota el presupuesto, deja el encargo para revisión. El cambio no amplía los permisos de herramientas.
+
 Cada agente dispone de hasta ocho turnos y ocho acciones de herramientas. Si se alcanza ese límite, hay rechazos o quedan comprobaciones fallidas, el trabajo queda para revisión. Las tareas no se marcan completadas únicamente porque el modelo diga que terminó. Si se agota la cuota después de una escritura, se conserva el recibo del cambio aplicado. El trabajo guardado permite reanudar encargos pendientes sin repetir los completados.
 
 Sin seleccionar proyecto, N sigue sirviendo para conversación, análisis y redacción; no tiene acceso a archivos externos.

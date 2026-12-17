@@ -5,7 +5,7 @@ from n_core.router import redact
 
 LIMIT=40
 WAITING={'En espera','Lista'}
-ACTIVE={'Trabajando','Consultando modelo','Leyendo archivos','Preparando cambio','Escribiendo archivo','Ejecutando prueba'}
+ACTIVE={'Cambiando modelo','Trabajando','Consultando modelo','Leyendo archivos','Preparando cambio','Escribiendo archivo','Ejecutando prueba'}
 ATTENTION={'Revisar','Pausada','Rechazada','Esperando autorización'}
 
 def apply_event(job,event):
@@ -77,9 +77,10 @@ def detail_text(task,mode='activity'):
     lines=[task['role'],'Estado: '+state,'Ahora: '+detail,'Modelo / ruta: '+(model or 'Todavía no solicitado'),'','ENCARGO',task['task'],'']
     if mode=='result':lines+=['RESULTADO',task.get('result') or 'Todavía no hay resultado. Puedes seguir su actividad mientras trabaja.']
     else:
-        lines=['AHORA · '+state,detail,'','ENCARGO',task['task'],'','ACTIVIDAD RECIENTE · lo más reciente primero']
+        lines=['AHORA · '+state,detail,'','ACTIVIDAD RECIENTE · lo más reciente primero']
         for item in reversed(task.get('activity',[])):
             stamp=datetime.fromtimestamp(item['time']).strftime('%H:%M:%S')
             lines.append(stamp+' · '+item['state']+' · '+item['detail'])
         if not task.get('activity'):lines.append('El encargo aún no ha empezado.')
+        lines+=['','ENCARGO',task['task']]
     return '\n'.join(lines)

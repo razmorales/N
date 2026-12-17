@@ -19,7 +19,7 @@ Cada escritura de una tanda requiere su propia autorización; si falla una acci�
 rechaza, las siguientes no se ejecutan. No agrupes un read_file y una escritura que
 necesite su hash aún desconocido. No anides tandas ni mezcles actions con action o final.
 Una escritura y una comprobación necesitan aprobación de la persona. Una negativa no se puede eludir.
-Todas las rutas deben ser relativas al proyecto; nunca uses rutas absolutas.
+Todas las rutas deben ser relativas a la raíz del proyecto; no antepongas el nombre de su carpeta. Nunca uses rutas absolutas.
 Lee antes de editar. No toques archivos ocultos, credenciales, carpetas privadas ni enlaces.
 No hay shell, sudo, pip, instalación de dependencias, git, internet desde el código ni modelos locales.
 run ejecuta Python sobre una copia temporal de los archivos permitidos, no sobre el original.
@@ -42,6 +42,14 @@ def parse_reply(text):
         for row in rows:
             if not isinstance(row,dict) or any(k in row for k in ('actions','final')) or row.get('action') not in ('list_files','read_file','write_file'):
                 raise ToolError('La tanda solo admite lecturas, listados y escrituras; no puede incluir ejecución ni otras tandas.')
+    for row in data.get('actions',[] if 'final' in data else [data]):
+        action=row.get('action')
+        if action not in ('list_files','read_file','write_file','run'):raise ToolError('Herramienta desconocida. Usa el formato JSON de HERRAMIENTAS REALES.')
+        if action in ('read_file','write_file') and not isinstance(row.get('path'),str):raise ToolError('Falta path: debe ser una ruta de texto relativa al proyecto.')
+        if action=='write_file':
+            if not isinstance(row.get('content'),str):raise ToolError('write_file necesita content con el código completo como cadena JSON, no un objeto ni una lista.')
+            if not isinstance(row.get('expected_sha256'),str):raise ToolError('write_file necesita expected_sha256: usa missing para un archivo nuevo o el hash leído.')
+        if action=='run' and (not isinstance(row.get('argv'),list) or not row['argv'] or any(not isinstance(x,str) for x in row['argv'])):raise ToolError('run necesita argv como lista de argumentos de texto.')
     if 'final' in data and not isinstance(data['final'],str):raise ToolError('Informe final no válido.')
     return data
 
@@ -83,6 +91,9 @@ class ToolAgent:
             try:request=parse_reply(text)
             except ToolError as error:
                 malformed+=1
+                reject=getattr(self.router,'reject_format',None)
+                if reject:
+                    reject(model);self.notice('Cambiando modelo','La respuesta no respetó el formato de herramientas; se intentará otra ruta gratuita.')
                 if malformed>=2:return 'No se pudo interpretar el plan de acciones. Revisa el encargo.\n'+self.receipts(receipts),model,receipts,False
                 messages.append({'role':'user','content':str(error)+' Devuelve solo el JSON solicitado.'});continue
             if 'final' in request:

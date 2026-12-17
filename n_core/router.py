@@ -42,6 +42,13 @@ class Router:
         self.emit('Probando modelo gratuito: '+name)
         callback=getattr(self.route_local,'callback',None)
         if callback:callback(name)
+    def reject_format(self,model):
+        """Evitar volver a elegir inmediatamente una ruta que incumplió el protocolo."""
+        route=getattr(self.route_local,'last_route',None)
+        with self.lock:
+            for name in (route,model,'openrouter/free'):
+                if name in self.catalog:self.cooldown[name]=time.monotonic()+300
+            if self.preferred in (route,model):self.preferred=None
     def key(self):
         value=os.environ.get('OPENROUTER_API_KEY','').strip()
         if value:return value
@@ -94,6 +101,7 @@ class Router:
                 payload={'model':name,'messages':clean,'stream':False,'max_tokens':max_tokens,
                          'provider':{'max_price':{'prompt':0,'completion':0},'allow_fallbacks':True,'sort':'latency'},
                          'reasoning':{'enabled':False}}
+                self.route_local.last_route=name
                 self.route_notice(name)
                 try:
                     data=self.transport('https://openrouter.ai/api/v1/chat/completions',payload,key)

@@ -109,7 +109,7 @@ class App:
         self.edit.configure(state='normal' if not self.busy and selected else 'disabled')
         pending=bool(self.job and any(t['status']!='Completada' for t in self.job['tasks']))
         can_run=bool(self.job and (pending or self.job['status']!='Completado'))
-        label='2. Iniciar equipo' if not self.job or self.job['status']=='Preparado' else ('Reanudar pendientes' if pending else 'Reintentar revisión')
+        label='2. Iniciar equipo' if not self.job or self.job['status']=='Preparado' else ('Equipo terminado' if self.job['status']=='Completado' else 'Reanudar pendientes' if pending else 'Reintentar revisión')
         self.run.configure(state='normal' if not self.busy and can_run else 'disabled',text=label)
         self.goal.configure(state=state);self.parallel.configure(state='disabled' if self.busy else 'readonly')
         self.stop.configure(state='normal' if self.busy else 'disabled',text='Detener equipo' if self.busy and self.job and self.job['status']=='Trabajando' else 'Detener')
@@ -259,7 +259,7 @@ class App:
         def load():
             selection=listing.curselection()
             if not selection:return
-            self.job=recovered(self.store.load(rows[selection[0]][0]));self.store.save(self.job);self.goal_summary.set('Objetivo: '+self.job['goal'][:160]);self.goal_mode(False);self.goal.delete('1.0','end');self.goal.insert('1.0',self.job['goal']);self.refresh();self.show_report();self.controls();dialog.destroy()
+            self.job=recovered(self.store.load(rows[selection[0]][0]));self.store.save(self.job);self.goal_summary.set('Objetivo: '+' '.join(self.job['goal'].split())[:160]);self.goal_mode(False);self.goal.delete('1.0','end');self.goal.insert('1.0',self.job['goal']);self.refresh();self.show_report();self.controls();dialog.destroy()
         self.button(dialog,'Abrir',load).pack(pady=(0,12))
     def settings(self):
         if self.busy:return self.status.set('Espera o detén el trabajo antes de cambiar la conexión.')
@@ -294,7 +294,7 @@ class App:
                 question,answer,model=data;self.history.extend([{'role':'user','content':question},{'role':'assistant','content':answer}]);del self.history[:-10]
                 self.write('N',answer);self.status.set('Listo · Modelo: '+model)
             elif kind in ('prepared','finished'):
-                self.job=merge_job(self.job,data);self.goal_summary.set('Objetivo: '+self.job['goal'][:160]);self.goal.configure(state='normal');self.goal.delete('1.0','end');self.goal.insert('1.0',data['goal']);self.refresh()
+                self.job=merge_job(self.job,data);self.goal_summary.set('Objetivo: '+' '.join(self.job['goal'].split())[:160]);self.goal.configure(state='normal');self.goal.delete('1.0','end');self.goal.insert('1.0',data['goal']);self.refresh()
                 if kind=='prepared' and self.job['tasks']:
                     self.goal_mode(False,force=True)
                     self.table.selection_set(self.job['tasks'][0]['id']);self.show_task('activity')
@@ -308,7 +308,7 @@ class App:
             elif kind in ('route','status'):self.status.set(data)
             elif kind=='connection':self.status.set(str(data)+' modelos gratuitos verificables en el catálogo. Las cuotas se comprueban al solicitar una respuesta.')
             elif kind=='error':self.status.set(data);self.write('Aviso',data)
-            elif kind=='idle':self.busy=False;self.controls()
+            elif kind=='idle':self.busy=False;self.controls();self.refresh()
         if updated_job and self.job and self.job['id']==updated_job:
             current=self.store.load(updated_job)
             if current:self.job=merge_job(self.job,current);activity_changed=True

@@ -34,5 +34,7 @@ class TestIncrementalUpdates(unittest.TestCase):
     self.assertGreater(app.output.winfo_height(),60)
     self.assertEqual(app.table.selection(),('a',))
     app.job['status']='Completado';app.job['tasks'][0]['status']='Completada';app.controls()
+    app.events.put(('idle',None));app.window.after_cancel(app.poll_id);app.poll()
+    self.assertIn('Equipo terminado',app.team_hint.get());self.assertEqual(app.run.cget('text'),'Equipo terminado')
     with patch.object(app,'launch') as launch:app.run_team();launch.assert_not_called()
    finally:app.close()
