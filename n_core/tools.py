@@ -33,13 +33,13 @@ class Workspace:
         if self.state_root in self.root.parents and not self.root.is_relative_to(self.state_root/'proyectos'):
             raise ToolError('La instalación y los datos de N no se pueden elegir como proyecto. Usa una copia de código o una carpeta dentro de proyectos.')
         self.fd=os.open(self.root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-        self.lock=threading.RLock();self.closed=False
+        self.lock=threading.RLock();self.closed=False;self.version_cache={}
         self.audit_dir=self.state_root/'data/tool_actions'
         if self.audit_dir.is_symlink():raise ToolError('La carpeta de auditoría no es válida.')
         self.audit_dir.mkdir(parents=True,exist_ok=True,mode=0o700);self.audit_dir.chmod(0o700)
     def close(self):
         with self.lock:
-            if not self.closed:self.closed=True;os.close(self.fd)
+            if not self.closed:self.closed=True;os.close(self.fd);self.version_cache.clear()
     @staticmethod
     def parts(path):
         if not isinstance(path,str) or any(ord(c)<32 for c in path) or '\\' in path or len(path)>500:raise ToolError('Ruta no válida.')
@@ -102,7 +102,32 @@ class Workspace:
         with self.lock:text,digest,_=self._read(path)
         return {'path':path,'sha256':digest,'content':redact(text[:24_000]),'truncated':len(text)>24_000}
     def versions(self,paths):
-        with self.lock:return {path:self._read(path,missing=True)[1] for path in paths}
+        with self.lock:return {path:self._version(path) for path in paths}
+    def _version(self,path):
+        parts=self.parts(path)
+        if not parts:raise ToolError('Falta el nombre de archivo.')
+        try:
+            with self.directory(parts[:-1]) as directory:
+                fd=os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
+            try:
+                info=os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:raise ToolError('Solo se permiten archivos regulares sin enlaces.')
+                if info.st_size>MAX_FILE:raise ToolError('El archivo supera 128 KB; divide la tarea.')
+                stamp=lambda row:(row.st_dev,row.st_ino,row.st_size,row.st_mtime_ns,row.st_ctime_ns)
+                signature=stamp(info);cached=self.version_cache.get(path)
+                if cached and cached[0]==signature:return cached[1]
+                raw=os.read(fd,MAX_FILE+1)
+                if len(raw)>MAX_FILE or b'\x00' in raw:raise ToolError('No se permiten binarios ni archivos de más de 128 KB.')
+                raw.decode('utf-8')
+                if stamp(os.fstat(fd))!=signature:raise ToolError('El archivo cambió durante la comprobación. Vuelve a intentarlo.')
+                digest=hashlib.sha256(raw).hexdigest();self.version_cache[path]=(signature,digest)
+                while len(self.version_cache)>16:self.version_cache.pop(next(iter(self.version_cache)))
+                return digest
+            finally:os.close(fd)
+        except FileNotFoundError:
+            self.version_cache.pop(path,None);return 'missing'
+        except UnicodeError:raise ToolError('El archivo no es texto UTF-8.') from None
+        except OSError:raise ToolError('No pude comprobar el archivo; no se siguen enlaces ni rutas externas.') from None
     def audit(self,event,**fields):
         raw=(json.dumps({'time':time.time(),'event':event,**fields},ensure_ascii=False)+'\n').encode()
         with self.lock:

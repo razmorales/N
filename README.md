@@ -105,3 +105,11 @@ Las pruebas de cuotas y precios son simuladas; no se provoca un cobro para compr
 Validación: **53 pruebas correctas**. Una comparación repetible creó los mismos dos archivos y pasó el mismo unittest aislado con **3 consultas en lugar de 4** y **16.520 caracteres de contexto enviados en lugar de 28.272** (aproximadamente 42 % menos). Conservó las tres autorizaciones: dos escrituras y una ejecución. El proveedor de esa comparación fue simulado para aislar el efecto del flujo; la ejecución de Python y los archivos fueron reales.
 
 También se comprobó el flujo nuevo con un modelo gratuito real, creando archivos y ejecutando su prueba con salida 0. En la medición de interfaz en reposo hubo 4 comprobaciones de eventos frente a 10 durante 2,2 segundos. Es una reducción de comprobaciones, no una promesa equivalente de ahorro total de CPU o RAM. La velocidad de los proveedores y sus cuotas sigue dependiendo de servicios externos.
+
+## Ahorro de trabajo repetido
+
+La conexión nativa envía instrucciones breves acordes con sus funciones, el objetivo y los dos últimos intercambios completos. Resume recibos más antiguos conservando estados, huellas y errores de comprobaciones; el historial y los recibos completos siguen guardados localmente. Se reutiliza por tipo de tarea la última ruta permitida que funcionó, respetando sus pausas y el catálogo disponible.
+
+Las versiones de archivos sin cambios reutilizan únicamente su huella, después de abrirlos sin seguir enlaces y validar identidad, tamaño y tiempos de modificación y cambio. La memoria de esas huellas está limitada a 16 entradas; las escrituras siguen haciendo su comprobación de contenido y versión completa. Los cambios, sustituciones, borrados y enlaces invalidan o rechazan la lectura almacenada.
+
+En reposo la interfaz consulta su cola cada 2 segundos (4 si está oculta). Al enviar un encargo, vuelve a comprobar en 20 ms y mantiene el seguimiento activo. Las autorizaciones, cancelación, aislamiento y límites de agentes permanecen disponibles.

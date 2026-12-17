@@ -327,7 +327,7 @@ class App:
             dialog,request=self.approval_dialog;request['event'].set();dialog.destroy();self.approval_dialog=None
         self.next_approval()
         if self.approval_dialog is None:self.review_button.pack_forget()
-        self.poll_id=self.window.after(80 if self.busy else (500 if self.window.winfo_viewable() else 1000),self.poll)
+        self.poll_id=self.window.after(80 if self.busy else (2000 if self.window.winfo_viewable() else 4000),self.poll)
     def close(self):
         if self.closed:return
         self.cancel.set()

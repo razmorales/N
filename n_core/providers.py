@@ -8,7 +8,7 @@ GROQ_MODELS=('openai/gpt-oss-120b','qwen/qwen3.8-27b','openai/gpt-oss-20b')
 
 class GroqFree(Router):
     def __init__(self,*args,**kwargs):
-        super().__init__(*args,**kwargs);self.plain_models=set();self.cooldown_kind={}
+        super().__init__(*args,**kwargs);self.plain_models=set();self.cooldown_kind={};self.preferred_by_kind={}
     def enabled(self):
         flag=self.root/'config/groq_free_enabled'
         return flag.is_file() and not flag.is_symlink() and flag.read_text().strip()=='free-no-billing'
@@ -58,6 +58,7 @@ class GroqFree(Router):
         clean=[{'role':m['role'],'content':redact(m['content'])} for m in messages if m['role'] in ('system','user','assistant')]
         if sum(len(m['content']) for m in clean)>45000:raise Unavailable('El contexto es demasiado largo; divide el encargo.')
         native=any('HERRAMIENTAS REALES' in m['content'] for m in clean if m['role']=='system')
+        kind='tools' if native else 'plan' if any('SOLO JSON' in m['content'] for m in clean if m['role']=='system') else 'chat'
         wire=groq_tools.messages(clean) if native else clean
         while not self.slots.acquire(timeout=.1):
             if cancel.is_set():raise Cancelled('Trabajo detenido.')
@@ -67,7 +68,7 @@ class GroqFree(Router):
                 self.wait_capacity(cancel,deadline)
                 with self.lock:
                     candidates=[name for name in names if self.cooldown.get(name,0)<=time.monotonic()]
-                    preferred='qwen/qwen3.8-27b' if native else 'openai/gpt-oss-120b' if any('SOLO JSON' in m['content'] for m in clean if m['role']=='system') else self.preferred
+                    preferred=self.preferred_by_kind.get(kind) or ('qwen/qwen3.8-27b' if native else 'openai/gpt-oss-120b' if kind=='plan' else self.preferred)
                     if preferred in candidates:candidates.remove(preferred);candidates.insert(0,preferred)
                 for name in candidates[:3]:
                     if cancel.is_set():raise Cancelled('Trabajo detenido.')
@@ -91,7 +92,7 @@ class GroqFree(Router):
                         if not isinstance(text,str) or not text.strip():raise ValueError('Respuesta vacía')
                         reported=data.get('model',name)
                         if reported not in GROQ_MODELS:raise Unavailable('Groq devolvió un modelo fuera de la lista permitida.')
-                        with self.lock:self.preferred=reported
+                        with self.lock:self.preferred=reported;self.preferred_by_kind[kind]=reported
                         return redact(text),'Groq · '+reported
                     except urllib.error.HTTPError as error:
                         if error.code==400:

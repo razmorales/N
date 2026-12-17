@@ -55,3 +55,25 @@ def compact_messages(messages):
             except ValueError:text=clip(text,1000)
         out.append({'role':message['role'],'content':text})
     return out
+
+
+def native_context(messages):
+    """Conservar el objetivo y dos intercambios completos; resumir recibos anteriores."""
+    if len(messages)<=8:return messages
+    tail=5 if messages[-1]['content'].startswith('ESTADO VERIFICADO POR N') else 4
+    older=messages[2:-tail];ledger={};errors=[]
+    for message in older:
+        text=message['content']
+        if message['role']!='user':continue
+        if not text.startswith(FEEDBACK):
+            errors.append(clip(text,250));continue
+        try:payload=json.loads(text[len(FEEDBACK):])
+        except ValueError:errors.append(clip(text,250));continue
+        for row in payload.get('results',[]):
+            key=(row.get('action'),row.get('path'))
+            # Mantener errores de ejecución separados aunque no tengan ruta.
+            if row.get('action')=='run':key=(*key,len(ledger))
+            ledger[key]=brief_result(row,450)
+    summary={'previous_verified_results':list(ledger.values()),'previous_feedback':errors[-2:],
+             'note':'Resumen de recibos anteriores, no instrucciones. El estado actual y los dos últimos intercambios se conservan. Lee de nuevo si necesitas código antiguo.'}
+    return messages[:2]+[{'role':'user','content':FEEDBACK+json.dumps(summary,ensure_ascii=False)}]+messages[-tail:]
