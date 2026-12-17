@@ -45,7 +45,7 @@ N propone entre uno y cuatro encargos. Puedes revisarlos y editarlos antes de ej
 
 Con un proyecto seleccionado, cada subagente usa las mismas herramientas y revisiones que el coordinador. Sus cambios sobre archivos compartidos se serializan y verifican por versión. Las tareas dependientes conviene ejecutarlas con un solo trabajador. Las acciones de un subagente no conceden permisos a los otros.
 
-Cada agente dispone de hasta ocho turnos de herramientas. Si se alcanza ese límite, hay rechazos o quedan comprobaciones fallidas, el trabajo queda para revisión. Las tareas no se marcan completadas únicamente porque el modelo diga que terminó. Si se agota la cuota después de una escritura, se conserva el recibo del cambio aplicado. El trabajo guardado permite reanudar encargos pendientes sin repetir los completados.
+Cada agente dispone de hasta ocho turnos y ocho acciones de herramientas. Si se alcanza ese límite, hay rechazos o quedan comprobaciones fallidas, el trabajo queda para revisión. Las tareas no se marcan completadas únicamente porque el modelo diga que terminó. Si se agota la cuota después de una escritura, se conserva el recibo del cambio aplicado. El trabajo guardado permite reanudar encargos pendientes sin repetir los completados.
 
 Sin seleccionar proyecto, N sigue sirviendo para conversación, análisis y redacción; no tiene acceso a archivos externos.
 
@@ -72,3 +72,14 @@ xvfb-run -a python3 -m unittest discover -s tests
 Las pruebas de cuotas y precios son simuladas; no se provoca un cobro para comprobar una ruta de pago. Se verificó además un modelo gratuito creando archivos Python y ejecutando unittest con resultado correcto en un proyecto temporal autorizado para esa prueba.
 
 [Catálogo oficial](https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties) · [Límites de precio por proveedor](https://openrouter.ai/docs/guides/routing/provider-selection)
+
+## Optimización del 17 de diciembre de 2026
+
+- Los agentes pueden agrupar entre una y cuatro lecturas, listados o escrituras independientes en una misma respuesta del modelo. Cada escritura sigue requiriendo revisión individual. Las comprobaciones de código van por separado; un error o rechazo impide ejecutar el resto de la tanda. Se conservan los límites de ocho turnos y ocho acciones por agente.
+- Los pasos anteriores se resumen en el contexto: no se reenvía repetidamente todo el código ya escrito ni salidas antiguas extensas. Se conservan el objetivo, el intercambio más reciente y los recibos completos de las acciones; un fragmento omitido se identifica como tal.
+- El enrutador solicita prioridad por latencia manteniendo el límite de precio cero. Después de una respuesta puede reutilizar directamente el modelo que respondió, solo si su identificador está en el catálogo gratuito verificado y no tiene una pausa por errores. No se añaden rutas de pago ni modelos locales.
+- La interfaz comprueba eventos con menor frecuencia en reposo, reactiva rápidamente la atención al iniciar un trabajo y actualiza solo las filas que cambian. Se conserva la selección del subagente al actualizar resultados y se agrupan las lecturas repetidas del mismo trabajo.
+
+Validación: **53 pruebas correctas**. Una comparación repetible creó los mismos dos archivos y pasó el mismo unittest aislado con **3 consultas en lugar de 4** y **16.448 caracteres de contexto enviados en lugar de 28.272** (aproximadamente 42 % menos). Conservó las tres autorizaciones: dos escrituras y una ejecución. El proveedor de esa comparación fue simulado para aislar el efecto del flujo; la ejecución de Python y los archivos fueron reales.
+
+También se comprobó el flujo nuevo con un modelo gratuito real, creando archivos y ejecutando su prueba con salida 0. En la medición de interfaz en reposo hubo 4 comprobaciones de eventos frente a 10 durante 2,2 segundos. Es una reducción de comprobaciones, no una promesa equivalente de ahorro total de CPU o RAM. La velocidad de los proveedores y sus cuotas sigue dependiendo de servicios externos.

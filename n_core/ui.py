@@ -80,6 +80,7 @@ class App:
             finally:self.events.put(('idle',None))
         thread=threading.Thread(target=work,name='n-work',daemon=True)
         self.worker_threads=[t for t in self.worker_threads if t.is_alive()]+[thread];thread.start()
+        self.window.after_cancel(self.poll_id);self.poll_id=self.window.after(20,self.poll)
     def choose_project(self):
         if self.busy:return self.status.set('Detén o termina el trabajo antes de cambiar de proyecto.')
         path=filedialog.askdirectory(title='Proyecto autorizado para N y sus subagentes',parent=self.window)
@@ -147,8 +148,13 @@ class App:
         self.launch(lambda cancel:self.coordinator.run(job,cancel,workers,workspace=self.workspace,approve=self.approve),'finished')
     def refresh(self):
         if not self.job:return
-        self.table.delete(*self.table.get_children())
-        for task in self.job['tasks']:self.table.insert('', 'end',iid=task['id'],values=(task['role']+' · '+task['task'][:90],task['status']))
+        wanted={task['id'] for task in self.job['tasks']}
+        for ident in self.table.get_children():
+            if ident not in wanted:self.table.delete(ident)
+        for task in self.job['tasks']:
+            values=(task['role']+' · '+task['task'][:90],task['status'])
+            if not self.table.exists(task['id']):self.table.insert('', 'end',iid=task['id'],values=values)
+            elif tuple(self.table.item(task['id'],'values'))!=values:self.table.item(task['id'],values=values)
     def edit_task(self):
         selected=self.table.selection()
         if self.busy or not self.job or not selected:return self.status.set('Selecciona un subagente para editar su encargo.')
@@ -204,6 +210,7 @@ class App:
         self.cancel.set();self.status.set('Deteniendo… La solicitud en curso puede tardar hasta su tiempo de espera; no se iniciarán más tareas.')
     def poll(self):
         if self.closed:return
+        updated_job=None
         for _ in range(60):
             try:kind,data=self.events.get_nowait()
             except queue.Empty:break
@@ -216,17 +223,18 @@ class App:
             elif kind=='task':
                 ident,status=data
                 if self.table.exists(ident):self.table.set(ident,'status',status)
-            elif kind=='updated':
-                current=self.store.load(data)
-                if current:self.job=current;self.refresh()
+            elif kind=='updated':updated_job=data
             elif kind in ('route','status'):self.status.set(data)
             elif kind=='connection':self.status.set(str(data)+' modelos gratuitos verificables en el catálogo. Las cuotas se comprueban al solicitar una respuesta.')
             elif kind=='error':self.status.set(data);self.write('Aviso',data)
             elif kind=='idle':self.busy=False;self.controls()
+        if updated_job and self.job and self.job['id']==updated_job:
+            current=self.store.load(updated_job)
+            if current:self.job=current;self.refresh()
         if self.approval_dialog is not None and self.approval_dialog[1]['cancel'].is_set():
             dialog,request=self.approval_dialog;request['event'].set();dialog.destroy();self.approval_dialog=None
         self.next_approval()
-        self.poll_id=self.window.after(80 if self.busy else 200,self.poll)
+        self.poll_id=self.window.after(80 if self.busy else (500 if self.window.winfo_viewable() else 1000),self.poll)
     def close(self):
         if self.closed:return
         self.cancel.set()

@@ -82,7 +82,7 @@ class Router:
                 # Los precios se verifican antes de cada envío, también en los reintentos.
                 if name not in self.models():continue
                 payload={'model':name,'messages':clean,'stream':False,'max_tokens':max_tokens,
-                         'provider':{'max_price':{'prompt':0,'completion':0},'allow_fallbacks':True},
+                         'provider':{'max_price':{'prompt':0,'completion':0},'allow_fallbacks':True,'sort':'latency'},
                          'reasoning':{'enabled':False}}
                 self.emit('Probando modelo gratuito: '+name)
                 try:
@@ -96,7 +96,9 @@ class Router:
                     if cost is not None and Decimal(str(cost))!=0:raise Unavailable('El servicio reportó un importe inesperado. Se detuvo el trabajo; revisa tu cuenta antes de continuar.')
                     if choice.get('finish_reason') not in (None,'stop'):
                         text+='\n\n[La respuesta quedó incompleta; revisa antes de usarla.]'
-                    with self.lock:self.preferred=name
+                    reported=data.get('model')
+                    with self.lock:
+                        self.preferred=reported if isinstance(reported,str) and reported in self.catalog and self.cooldown.get(reported,0)<=time.monotonic() else name
                     return redact(text),str(data.get('model',name))
                 except urllib.error.HTTPError as error:
                     if error.code in (401,402):raise Unavailable('La conexión o cuota de la cuenta no permite continuar. Revisa Ajustes; N no habilitará rutas de pago.') from None
