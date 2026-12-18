@@ -27,16 +27,17 @@ def pending(requirement,workspace,receipts):
     """Comparar cada comando y los archivos exactos de su copia aprobada."""
     versions=workspace.versions(requirement['files'])
     missing=[path for path,digest in versions.items() if digest=='missing']
-    last={command_key(item):item['result'] for item in receipts if item['action']=='run'}
-    checks=[]
+    last={command_key(item):item['result'] for item in receipts if item['action']=='run' and item['result'].get('executed') is not False}
+    checks=[];passed=[]
     for argv in requirement['checks']:
         result=last.get(json.dumps(argv,ensure_ascii=False),{})
         if result.get('status')!='completed' or result.get('exit_code')!=0:reason='No hay una ejecución satisfactoria de este comando.'
         elif any(result.get('checked_files',{}).get(path)!=digest for path,digest in versions.items()):reason='Los archivos actuales no son los de la comprobación aprobada; vuelve a ejecutar tras las últimas ediciones.'
-        else:continue
+        else:
+            passed.append(argv);continue
         row={'argv':argv,'pending':reason}
         if result.get('output') and result.get('exit_code')!=0:row.update(exit_code=result.get('exit_code'),last_output=clip(result['output'],1200))
         checks.append(row)
-    return {'missing_files':missing,'pending_checks':checks}
+    return {'missing_files':missing,'pending_checks':checks,'passed_checks':passed}
 
 def complete(state):return not state['missing_files'] and not state['pending_checks']

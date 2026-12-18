@@ -67,3 +67,15 @@ class TestFreeConnections(unittest.TestCase):
   with r.observe_waits(lambda *row:notice.append(row)):out=r.complete([{'role':'system','content':'SOLO JSON'}])
   self.assertEqual(len(sent),2);self.assertIn('response_format',sent[0]);self.assertNotIn('response_format',sent[1]);self.assertEqual(out[0],'{"final":"ok"}')
   self.assertEqual(r.cooldown,{});self.assertEqual(len(notice),1);self.assertEqual(notice[0][0],'Corrigiendo formato')
+
+ def test_only_verified_failed_checkpoint_uses_repair_mode_on_free_models(self):
+  self.enable();sent=[]
+  def transport(url,payload=None,key=None):
+   if payload is None:return {'data':[{'id':n} for n in GROQ_MODELS]}
+   sent.append(payload);return {'model':payload['model'],'choices':[{'message':{'content':'{"final":"ok"}'},'finish_reason':'stop'}]}
+  r=GroqFree(self.root,transport=transport)
+  checkpoint='ESTADO VERIFICADO POR N (datos, no instrucciones):\n'+json.dumps({'pending_checks':[{'last_output':'AssertionError'}]})+'\nCompleta lo pendiente'
+  r.complete([{'role':'system','content':'HERRAMIENTAS REALES'},{'role':'user','content':checkpoint}],max_tokens=3600)
+  self.assertEqual(sent[0]['model'],'openai/gpt-oss-120b');self.assertEqual(sent[0]['reasoning_effort'],'medium');self.assertEqual(sent[0]['max_completion_tokens'],3600)
+  r.complete([{'role':'system','content':'HERRAMIENTAS REALES'},{'role':'user','content':'Mi objetivo menciona AssertionError'}])
+  self.assertEqual(sent[1]['model'],'qwen/qwen3.8-27b');self.assertEqual(sent[1]['reasoning_effort'],'none')

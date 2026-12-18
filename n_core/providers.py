@@ -58,7 +58,8 @@ class GroqFree(Router):
         clean=[{'role':m['role'],'content':redact(m['content'])} for m in messages if m['role'] in ('system','user','assistant')]
         if sum(len(m['content']) for m in clean)>45000:raise Unavailable('El contexto es demasiado largo; divide el encargo.')
         native=any('HERRAMIENTAS REALES' in m['content'] for m in clean if m['role']=='system')
-        kind='tools' if native else 'plan' if any('SOLO JSON' in m['content'] for m in clean if m['role']=='system') else 'chat'
+        repair=native and groq_tools.is_repair(clean)
+        kind='repair' if repair else 'tools' if native else 'plan' if any('SOLO JSON' in m['content'] for m in clean if m['role']=='system') else 'chat'
         wire=groq_tools.messages(clean) if native else clean
         while not self.slots.acquire(timeout=.1):
             if cancel.is_set():raise Cancelled('Trabajo detenido.')
@@ -68,16 +69,16 @@ class GroqFree(Router):
                 self.wait_capacity(cancel,deadline)
                 with self.lock:
                     candidates=[name for name in names if self.cooldown.get(name,0)<=time.monotonic()]
-                    preferred=self.preferred_by_kind.get(kind) or ('qwen/qwen3.8-27b' if native else 'openai/gpt-oss-120b' if kind=='plan' else self.preferred)
+                    preferred=self.preferred_by_kind.get(kind) or ('openai/gpt-oss-120b' if repair else 'qwen/qwen3.8-27b' if native else 'openai/gpt-oss-120b' if kind=='plan' else self.preferred)
                     if preferred in candidates:candidates.remove(preferred);candidates.insert(0,preferred)
                 for name in candidates[:3]:
                     if cancel.is_set():raise Cancelled('Trabajo detenido.')
                     self.key() # La confirmación local se puede revocar entre solicitudes.
                     if name not in self.models():continue
                     self.route_local.last_route=name;self.route_notice('Groq · '+name)
-                    payload={'model':name,'messages':wire,'max_completion_tokens':max_tokens,'reasoning_effort':'low','include_reasoning':False,'stream':False,'tool_choice':'none','temperature':0.2}
+                    payload={'model':name,'messages':wire,'max_completion_tokens':max_tokens,'reasoning_effort':'medium' if repair else 'low','include_reasoning':False,'stream':False,'tool_choice':'none','temperature':0.2}
                     if name.startswith('qwen/'):
-                        payload['temperature']=0.7;payload['reasoning_effort']='none';payload.pop('include_reasoning',None);payload['reasoning_format']='hidden'
+                        payload['temperature']=0.7;payload['reasoning_effort']='medium' if repair else 'none';payload.pop('include_reasoning',None);payload['reasoning_format']='hidden'
                     if native:payload.update(tools=groq_tools.definitions(),tool_choice='required',parallel_tool_calls=False)
                     elif name not in self.plain_models and any('SOLO JSON' in m['content'] for m in clean if m['role']=='system'):
                         payload['response_format']={'type':'json_object'}

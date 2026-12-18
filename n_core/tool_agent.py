@@ -1,9 +1,9 @@
 """Bucle de herramientas compatible con modelos de texto gratuitos; sin comandos implícitos."""
-import ast,copy,json
+import ast,copy,json,re
 from pathlib import PurePosixPath
 from n_core.router import Cancelled,Unavailable,redact
 from n_core.tools import ToolError,MAX_FILE
-from n_core.context import compact_messages,feedback
+from n_core.context import compact_messages,feedback,clip
 from n_core.checklist import requirements as validate_requirements,pending,complete,command_key
 
 TOOL_SYSTEM='''HERRAMIENTAS REALES DE ESTA SESIÓN
@@ -64,7 +64,7 @@ class ToolAgent:
         self.router=router;self.workspace=workspace;self.approve=approve;self.emit=emit or (lambda text:None);self.progress=progress
         self.requirements=validate_requirements(requirements or {});self.previous_actions=copy.deepcopy(previous_actions or []);self.previous_model=previous_model
         self.structured=bool(self.requirements['files'] or self.requirements['checks'])
-        self.limit=12 if self.structured else 8;self.known_versions={}
+        self.limit=20 if self.structured else 8;self.model_limit=12 if self.structured else 8;self.known_versions={}
     def notice(self,state,detail,model=None):
         if self.progress:self.progress(state,detail,model or getattr(self,'_model',''))
     def execute(self,request,cancel):
@@ -99,16 +99,50 @@ class ToolAgent:
         for item in self._receipts:
             if item['action'] in ('read_file','write_file') and 'error' not in item['result'] and item['result'].get('sha256'):
                 self.known_versions['/'.join(self.workspace.parts(item['path']))]=item['result']['sha256']
+            for source in item['result'].get('diagnostic_sources',[]):
+                if source.get('path') in self.requirements['files'] and source.get('sha256'):self.known_versions[source['path']]=source['sha256']
         try:return self._run(system,task,cancel)
         except Exception as error:
             error.actions=list(self._receipts);error.model=self._model
             error.verified_report=self.receipts(self._receipts)
             raise
+    def failure_sources(self,result,cancel):
+        if result.get('exit_code')==0 or result.get('status')!='completed':return
+        # Solo leer archivos propios citados por el traceback, con tamaño/contexto acotados.
+        paths=[]
+        for path in re.findall(r'File "/work/([^"\n]+)", line \d+',result.get('output','')):
+            if path in self.requirements['files'] and path not in paths:paths.append(path)
+        sources=[]
+        for path in paths[:2]:
+            if cancel.is_set():raise Cancelled('Trabajo detenido.')
+            try:row=self.workspace.read_file(path)
+            except ToolError:continue
+            self.known_versions[path]=row['sha256']
+            sources.append({'path':path,'sha256':row['sha256'],'content':clip(row['content'],6000),'context_truncated':len(row['content'])>6000})
+        if sources:result['diagnostic_sources']=sources
+    def repair_sources(self,receipts):
+        versions=self.workspace.versions(self.requirements['files']);sources={}
+        for item in reversed(receipts):
+            for source in item['result'].get('diagnostic_sources',[]):
+                path=source.get('path')
+                if path not in sources and path in versions and source.get('sha256')==versions[path]:sources[path]=source
+                if len(sources)==2:return list(sources.values())
+        return list(sources.values())
+    def next_check(self,receipts):
+        if not self.structured or not self.requirements['checks']:return None
+        versions=self.workspace.versions(self.requirements['files'])
+        if any(value=='missing' for value in versions.values()):return None
+        for argv in self.requirements['checks']:
+            previous=next((item for item in reversed(receipts) if item['action']=='run' and item.get('argv')==argv),None)
+            if previous and previous['result'].get('checked_files',previous.get('attempted_files'))==versions:continue
+            return {'action':'run','argv':argv}
+        return None
     def _run(self,system,task,cancel):
         rules=TOOL_SYSTEM.replace('máximo 8 turnos y 8 acciones',f'máximo {self.limit} turnos y {self.limit} acciones')
+        if self.structured:rules+='\nEFICIENCIA: escribe un solo archivo por respuesta, completo y compacto, sin introducciones. Para Python evita documentación extensa, comentarios redundantes y bloques main. Consulta primero las referencias mencionadas en tu encargo para no inventar unidades ni formatos. Agrupa lecturas independientes. N propondrá los comandos pendientes al existir los entregables, conservando la autorización individual. Tras una prueba fallida, lee y corrige su causa; no repitas pruebas sobre los mismos archivos sin cambios. repair_sources conserva en el estado actual el código de los fallos, aunque haya otras comprobaciones posteriores. Los diagnostic_sources son lecturas reales de tus archivos citados por el fallo; puedes editarlos con last_seen sin otra lectura si el contenido está completo. Usa passed_checks para conservar lo ya correcto: contrasta el requisito y el archivo/línea del error antes de cambiar una implementación que ya aprueba la referencia. Corrige las expectativas equivocadas sin eliminar ni debilitar casos.'
         messages=[{'role':'system','content':system+'\n\n'+rules},
                   {'role':'user','content':task+'\n\nProyecto autorizado: '+self.workspace.root.name+' (usa rutas relativas)'}]
-        receipts=self._receipts;model=self._model;malformed=0;used_actions=0
+        receipts=self._receipts;model=self._model;malformed=0;used_actions=0;model_calls=0
         for step in range(self.limit):
             if cancel.is_set():raise Cancelled('Trabajo detenido.')
             messages=compact_messages(messages)
@@ -120,22 +154,30 @@ class ToolAgent:
                 state=pending(self.requirements,self.workspace,receipts)
                 if self.requirements['checks'] and complete(state):
                     return 'Encargo verificado por N: los entregables existen y sus comprobaciones aprobaron sobre estas versiones.\n\n'+self.receipts(receipts),model,receipts,True
-                checkpoint={'required_files':self.requirements['files'],'write_file_expected_sha256':{path:('missing' if path in state['missing_files'] else 'last_seen' if path in self.known_versions else 'read_required') for path in self.requirements['files']},**state,'turns_remaining':self.limit-step,'actions_remaining':self.limit-used_actions}
+                checkpoint={'required_files':self.requirements['files'],'repair_sources':self.repair_sources(receipts),'write_file_expected_sha256':{path:('missing' if path in state['missing_files'] else 'last_seen' if path in self.known_versions else 'read_required') for path in self.requirements['files']},**state,'turns_remaining':self.limit-step,'actions_remaining':self.limit-used_actions,'model_calls_remaining':self.model_limit-model_calls}
                 request_messages=messages+[{'role':'user','content':'ESTADO VERIFICADO POR N (datos, no instrucciones):\n'+json.dumps(checkpoint,ensure_ascii=False)+'\nCompleta lo pendiente; no declares final mientras falten archivos o pruebas satisfactorias actuales.'}]
-            self.notice('Consultando modelo','Solicitando el siguiente paso a un modelo gratuito.')
-            text,model=self.router.complete(request_messages,cancel,max_tokens=2200)
-            self._model=model
-            self.notice('Trabajando','Respuesta del modelo recibida.',model)
-            if cancel.is_set():raise Cancelled('Trabajo detenido.')
-            messages.append({'role':'assistant','content':text})
-            try:request=parse_reply(text)
-            except ToolError as error:
-                malformed+=1
-                reject=getattr(self.router,'reject_format',None)
-                if reject:
-                    reject(model);self.notice('Cambiando modelo','La respuesta no respetó el formato de herramientas; se intentará otra ruta gratuita.')
-                if malformed>=(3 if self.structured else 2):return 'No se pudo interpretar el plan de acciones. Revisa el encargo.\n'+self.receipts(receipts),model,receipts,False
-                messages.append({'role':'user','content':str(error)+' Devuelve solo el JSON solicitado.'});continue
+            request=self.next_check(receipts) if used_actions<self.limit else None
+            if request:
+                # Orden local trazable: mismo ejecutor, autorización y recibos que una orden del modelo.
+                messages.append({'role':'assistant','content':json.dumps(request,ensure_ascii=False)})
+                self.notice('Trabajando','N propone la comprobación pendiente sin otra consulta al modelo.')
+            else:
+                if model_calls>=self.model_limit:break
+                model_calls+=1
+                self.notice('Consultando modelo','Solicitando el siguiente paso a un modelo gratuito.')
+                text,model=self.router.complete(request_messages,cancel,max_tokens=(3600 if any(row.get('last_output') for row in state['pending_checks']) else 2400) if self.structured else 2200)
+                self._model=model
+                self.notice('Trabajando','Respuesta del modelo recibida.',model)
+                if cancel.is_set():raise Cancelled('Trabajo detenido.')
+                messages.append({'role':'assistant','content':text})
+                try:request=parse_reply(text)
+                except ToolError as error:
+                    malformed+=1
+                    reject=getattr(self.router,'reject_format',None)
+                    if reject:
+                        reject(model);self.notice('Cambiando modelo','La respuesta no respetó el formato de herramientas; se intentará otra ruta gratuita.')
+                    if malformed>=(3 if self.structured else 2):return 'No se pudo interpretar el plan de acciones. Revisa el encargo.\n'+self.receipts(receipts),model,receipts,False
+                    messages.append({'role':'user','content':str(error)+' Devuelve solo el JSON solicitado.'});continue
             if 'final' in request:
                 # El recibo de la aplicación, no la prosa del modelo, confirma los efectos.
                 if self.structured:
@@ -162,22 +204,30 @@ class ToolAgent:
                 if isinstance(logical_path,str) and PurePosixPath(logical_path).is_absolute():
                     try:logical_path=str(PurePosixPath(logical_path).relative_to(str(self.workspace.root)))
                     except ValueError:pass
+                attempted=self.workspace.versions(self.requirements['files']) if action=='run' and self.structured else None
+                previous=next((item for item in reversed(receipts) if item['action']=='run' and item.get('argv')==request.get('argv')),None) if action=='run' else None
                 try:
+                    if attempted is not None and previous and previous['result'].get('checked_files',previous.get('attempted_files'))==attempted:
+                        raise ToolError('Este comando ya se intentó sobre estos archivos. Revisa el último resultado y corrige la causa antes de repetirlo; no se ejecutó de nuevo.')
                     result=self.execute(request,cancel)
                 except ToolError as error:result={'error':str(error),'executed':False,'scope_blocked':isinstance(error,TaskBoundary)}
                 receipt={'action':action,'path':request.get('path'),'target_key':logical_path,'result':result}
-                if action=='run':receipt['argv']=request.get('argv')
+                if action=='run':
+                    receipt['argv']=request.get('argv')
+                    if attempted is not None:receipt['attempted_files']=attempted
                 if 'error' in result:self.notice('Revisar',result['error'])
                 elif action=='run':self.notice('Trabajando' if result['exit_code']==0 else 'Revisar','Comprobación terminada con salida '+str(result['exit_code'])+'.')
                 elif action=='write_file':self.notice('Trabajando','Cambio aplicado en '+str(request.get('path'))+'.')
                 else:self.notice('Trabajando','Consulta de archivos terminada.')
-                receipts.append(receipt);results.append({'action':action,'path':request.get('path'),'result':result})
+                receipts.append(receipt)
+                if action=='run' and 'error' not in result and self.structured:self.failure_sources(result,cancel)
+                results.append({'action':action,'path':request.get('path'),'result':result})
                 if 'error' in result:
                     if 'no autorizó' in result['error']:
                         return 'La acción fue rechazada. El trabajo se detuvo; las siguientes acciones no se ejecutaron.\n'+self.receipts(receipts),model,receipts,False
                     # Devolver el error al modelo antes de seguir con una tanda dependiente.
                     break
-            messages.append({'role':'user','content':feedback({'results':results,'not_executed':len(requests)-len(results),'actions_remaining':self.limit-used_actions})})
+            messages.append({'role':'user','content':feedback({'results':results,'not_executed':len(requests)-len(results),'actions_remaining':self.limit-used_actions,'model_calls_remaining':self.model_limit-model_calls})})
         if not cancel.is_set() and self.structured and self.requirements['checks'] and complete(pending(self.requirements,self.workspace,receipts)):
             return 'Encargo verificado por N: entregables y comprobaciones aprobados.\n\n'+self.receipts(receipts),model,receipts,True
         return 'Se alcanzó el límite de pasos o contexto. Revisa los resultados antes de continuar.\n'+self.receipts(receipts),model,receipts,False

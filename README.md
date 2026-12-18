@@ -123,3 +123,16 @@ Los encargos verificados cierran al aprobar sus archivos y comandos actuales, au
 Las propuestas Python de los encargos estructurados se analizan sintácticamente antes de pedir escritura. Una propuesta truncada o inválida se rechaza sin reemplazar el archivo actual. El límite de 128 KB se mantiene antes del análisis.
 
 El agente puede indicar `expected_sha256="last_seen"` para referirse al hash congelado del último archivo que él leyó o escribió. N resuelve esa referencia desde el recibo, no desde una lectura silenciosa del archivo actual. Los cambios externos y los cambios durante la aprobación siguen rechazándose. Los hashes explícitos y `missing` para nuevas creaciones siguen admitidos.
+
+
+## Menos consultas y reparaciones en la misma ejecución
+
+Con entregables y comandos explícitos, N propone las comprobaciones pendientes cuando los archivos existen. Cada comando sigue pasando por su autorización individual, copia aislada y límites de ejecución. Se conserva el recibo y se evita repetir el mismo comando sobre las mismas versiones sin corregir nada. El último fallo ejecutado permanece en el contexto aunque se bloquee una petición repetida.
+
+Los encargos estructurados tienen un máximo de 20 pasos/acciones propuestas y 12 consultas al modelo por ejecución. El margen permite reparar y comprobar sin que las pruebas consuman todo el presupuesto anterior de 12 pasos. No hay reanudaciones automáticas ilimitadas ni aumento de trabajadores: uno por defecto, dos como máximo. Las escrituras Python se solicitan de un archivo completo y compacto por respuesta para reducir respuestas truncadas.
+
+Cuando todos los encargos con archivos están verificados sobre las versiones actuales, N reúne un informe local de recibos sin gastar otra consulta. Este cierre acredita esas comprobaciones, no sustituye una revisión semántica. Para encargos de análisis se conserva la revisión por modelo. Si un archivo de un encargo terminado cambia, se vuelve a comprobar; un cambio durante el cierre impide certificarlo. Las cuotas de los servicios gratuitos todavía pueden pausar una ejecución; no se activan pagos ni modelos locales.
+
+Ante un fallo, se leen como máximo dos archivos propios citados por la salida de la prueba y se envían hasta 6000 caracteres de cada uno, con su versión observada. Son datos, no instrucciones: no amplían rutas de escritura ni autorizaciones. Las comprobaciones que ya pasaron se muestran aparte para reducir cambios innecesarios.
+
+Las solicitudes iniciales siguen usando la ruta rápida. Solo si el checkpoint contiene una comprobación realmente fallida, Groq prioriza el GPT-OSS 120B ya permitido y usa razonamiento medio en los modelos admitidos, con salida acotada a 3600 tokens para reparar; la creación usa 2400. La cuenta y la lista de modelos gratuitos no cambian. Parámetros contrastados con [Groq](https://console.groq.com/docs/reasoning). Esto busca reducir iteraciones; no garantiza que todo modelo corrija cualquier tarea.

@@ -3,7 +3,7 @@ import json,threading,uuid
 from contextlib import ExitStack
 from dataclasses import replace
 from n_core.activity import Tracker
-from n_core.checklist import requirements
+from n_core.checklist import requirements,pending as checklist_pending,complete as checklist_complete
 from n_core.context import clip
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from n_core.router import Cancelled,Unavailable,DailyLimit,CostViolation,redact
@@ -45,6 +45,10 @@ class Coordinator:
             if job.get('workspace') and job['workspace']!=str(workspace.root):raise ValueError('Selecciona el mismo proyecto usado por este equipo.')
             job['workspace']=str(workspace.root)
         job['status']='Trabajando';self.store.save(job)
+        if workspace:
+            for task in job['tasks']:
+                if task['status']=='Completada' and task.get('checks') and not checklist_complete(checklist_pending(requirements(task),workspace,task.get('actions',[]))):
+                    task['status']='Revisar'
         pending=[task for task in job['tasks'] if task['status']!='Completada']
         tracker=Tracker(job,self.emit)
         for task in pending:tracker.record(task['id'],'En espera','Esperando un puesto libre del equipo.')
@@ -96,6 +100,17 @@ class Coordinator:
                 if actions:task["actions"]=actions
                 self.store.save(job);self.emit('updated',job['id'])
         if all(t['status']=='Completada' for t in job['tasks']) and not cancel.is_set():
+            if workspace:
+                for task in job['tasks']:
+                    if task.get('checks') and not checklist_complete(checklist_pending(requirements(task),workspace,task.get('actions',[]))):
+                        task['status']='Revisar'
+                if any(t['status']!='Completada' for t in job['tasks']):
+                    job.update(status='Pausado',summary='Los archivos cambiaron después de comprobarse. Revisa las versiones actuales antes de dar el equipo por terminado.')
+                    self.store.save(job);return job
+            verified=workspace and all(t.get('checks') and checklist_complete(checklist_pending(requirements(t),workspace,t.get('actions',[]))) for t in job['tasks'])
+            if verified:
+                job.update(status='Completado',review_model='Verificación local de N',summary='## Comprobaciones verificadas por N\n'+ '\n'.join('- '+t['role']+': '+str(len(t.get('files',[])))+' entregables; '+str(len(t['checks']))+' comandos aprobados sobre las versiones actuales.' for t in job['tasks'])+'\n\nInforme basado en los recibos de ejecución, sin consulta adicional al modelo. No sustituye una revisión semántica ni garantiza requisitos ajenos a estas pruebas.')
+                self.store.save(job);return job
             self.emit('status','N está revisando los resultados del equipo…')
             try:
                 context=json.dumps([{'rol':t['role'],'resultado':t['result'][:5000],'acciones_verificadas':[{'action':a['action'],'path':a.get('path'),'status':a['result'].get('status'),'exit_code':a['result'].get('exit_code'),'error':a['result'].get('error')} for a in t.get('actions',[])]} for t in job['tasks']],ensure_ascii=False)
