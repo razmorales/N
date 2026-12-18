@@ -76,3 +76,17 @@ class TestVerifiedCompletion(unittest.TestCase):
   fake=self.router([{'action':'list_files','path':'.'}]*11+[{'action':'run','argv':self.req['checks'][0]}])
   result=ToolAgent(fake,self.ws,self.approve,requirements=self.req,previous_actions=initial).run('Reglas','Encargo',self.cancel)
   self.assertTrue(result[3]);self.assertEqual(len(fake.calls),12)
+
+ def test_verified_current_outputs_finish_despite_an_earlier_unapplied_write_error(self):
+  invalid={'action':'write_file','path':'modulo.py','content':'def suma(a,b): return a-b','expected_sha256':'missing'}
+  fake=self.router([self.writes(),invalid,{'action':'run','argv':self.req['checks'][0]}])
+  result=ToolAgent(fake,self.ws,self.approve,requirements=self.req).run('Reglas','Encargo',self.cancel)
+  self.assertTrue(result[3]);self.assertEqual(len(fake.calls),3)
+  self.assertTrue(any('error' in item['result'] for item in result[2]));self.assertEqual(result[2][-1]['result']['exit_code'],0)
+  self.assertEqual((self.ws.root/'modulo.py').read_text(),'def suma(a,b): return a+b\n')
+ def test_resume_checkpoint_contains_the_actual_last_failure(self):
+  from n_core.checklist import pending
+  for request in self.writes()['actions']:self.ws.write_file(request['path'],request['content'],'missing',self.approve,self.cancel)
+  actions=[{'action':'run','argv':self.req['checks'][0],'result':{'status':'completed','exit_code':1,'output':'Traceback\n'+'x'*3000+'\nSyntaxError: unterminated string literal'}}]
+  state=pending(self.req,self.ws,actions);failure=state['pending_checks'][0]
+  self.assertEqual(failure['exit_code'],1);self.assertIn('SyntaxError',failure['last_output']);self.assertLessEqual(len(failure['last_output']),1200)

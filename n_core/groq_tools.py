@@ -6,7 +6,7 @@ NATIVE_RULES="""HERRAMIENTAS REALES DE N
 Usa solo las funciones proporcionadas, dentro del proyecto elegido y de tu encargo.
 Las rutas son relativas a la raíz; no antepongas el nombre del proyecto. Nunca uses rutas externas,
 ocultas, credenciales ni enlaces. No hay shell, sudo, instalaciones, red ni herramientas remotas.
-Antes de editar, lee el archivo y usa su sha256; missing es solo para archivos inexistentes.
+Antes de editar, lee el archivo. Usa expected_sha256="last_seen" para la versión que tú leíste o escribiste; N usa el hash congelado de tu recibo y rechaza cambios externos. missing es solo para archivos inexistentes.
 Cada escritura y comprobación requiere su autorización concreta. Un rechazo detiene la acción;
 no lo eludas. Las pruebas se ejecutan en una copia aislada, sin modificar el proyecto original.
 Crea los entregables antes de ejecutar pruebas. Corrige la causa del error antes de repetirlas.
@@ -19,7 +19,7 @@ N verificará los archivos y comandos indicados en el estado actual."""
 SPECS={
  'list_files':('Listar una carpeta autorizada',{'path':{'type':'string'}}),
  'read_file':('Leer texto y su hash actual antes de editar',{'path':{'type':'string'}}),
- 'write_file':('Proponer contenido completo. N exige autorización y verifica la versión',{'path':{'type':'string'},'content':{'type':'string'},'expected_sha256':{'type':'string'}}),
+ 'write_file':('Proponer contenido completo. N exige autorización y verifica la versión',{'path':{'type':'string'},'content':{'type':'string'},'expected_sha256':{'type':'string','description':'Usa missing para archivos nuevos; tras leer o escribir usa last_seen, que N resuelve al hash congelado de tu recibo. No inventes ni copies hashes de otros archivos.'}}),
  'run':('Proponer una comprobación Python aislada. N exige autorización',{'argv':{'type':'array','items':{'type':'string'}}}),
  'finish':('Entregar informe final. N comprobará los archivos y pruebas requeridos',{'report':{'type':'string'}})}
 

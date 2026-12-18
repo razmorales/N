@@ -113,3 +113,13 @@ La conexión nativa envía instrucciones breves acordes con sus funciones, el ob
 Las versiones de archivos sin cambios reutilizan únicamente su huella, después de abrirlos sin seguir enlaces y validar identidad, tamaño y tiempos de modificación y cambio. La memoria de esas huellas está limitada a 16 entradas; las escrituras siguen haciendo su comprobación de contenido y versión completa. Los cambios, sustituciones, borrados y enlaces invalidan o rechazan la lectura almacenada.
 
 En reposo la interfaz consulta su cola cada 2 segundos (4 si está oculta). Al enviar un encargo, vuelve a comprobar en 20 ms y mantiene el seguimiento activo. Las autorizaciones, cancelación, aislamiento y límites de agentes permanecen disponibles.
+
+## Interfaz y tareas grandes
+
+La interfaz conserva la paleta oscura y cian de L, con un núcleo de N dibujado sin animación continua. Solo se redibuja al cambiar de tamaño o estado y se oculta en ventanas compactas para mantener espacio para las tareas. Conversación y Equipo de agentes conservan sus controles y seguimiento individual.
+
+Los encargos verificados cierran al aprobar sus archivos y comandos actuales, aunque haya intentos anteriores de escritura que no modificaron nada. Los errores históricos siguen visibles. Al reanudar se incluye un fragmento del último fallo real de prueba, para evitar lecturas repetidas sin diagnóstico.
+
+Las propuestas Python de los encargos estructurados se analizan sintácticamente antes de pedir escritura. Una propuesta truncada o inválida se rechaza sin reemplazar el archivo actual. El límite de 128 KB se mantiene antes del análisis.
+
+El agente puede indicar `expected_sha256="last_seen"` para referirse al hash congelado del último archivo que él leyó o escribió. N resuelve esa referencia desde el recibo, no desde una lectura silenciosa del archivo actual. Los cambios externos y los cambios durante la aprobación siguen rechazándose. Los hashes explícitos y `missing` para nuevas creaciones siguen admitidos.

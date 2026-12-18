@@ -1,6 +1,7 @@
 """Entregables verificables. Son criterios de cierre, nunca permisos de ejecución."""
 import json
 from n_core.tools import Workspace,ToolError
+from n_core.context import clip
 
 def requirements(row):
     files=row.get('files',[]);checks=row.get('checks',[])
@@ -33,7 +34,9 @@ def pending(requirement,workspace,receipts):
         if result.get('status')!='completed' or result.get('exit_code')!=0:reason='No hay una ejecución satisfactoria de este comando.'
         elif any(result.get('checked_files',{}).get(path)!=digest for path,digest in versions.items()):reason='Los archivos actuales no son los de la comprobación aprobada; vuelve a ejecutar tras las últimas ediciones.'
         else:continue
-        checks.append({'argv':argv,'pending':reason})
+        row={'argv':argv,'pending':reason}
+        if result.get('output') and result.get('exit_code')!=0:row.update(exit_code=result.get('exit_code'),last_output=clip(result['output'],1200))
+        checks.append(row)
     return {'missing_files':missing,'pending_checks':checks}
 
 def complete(state):return not state['missing_files'] and not state['pending_checks']

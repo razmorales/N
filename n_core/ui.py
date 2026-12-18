@@ -10,7 +10,7 @@ from n_core.tools import Workspace,ToolError
 from n_core.tool_agent import ToolAgent
 from n_core.activity import apply_event,merge_job,visible,summary,detail_text,recovered,ACTIVE
 
-BG='#101318';PANEL='#191e26';INK='#e9edf3';SOFT='#a4adbb';ACCENT='#a8d4ff'
+BG='#030a10';PANEL='#07151e';INK='#c7f9fd';SOFT='#6ba9b5';ACCENT='#55f2ff';EDGE='#176878';BUTTON='#09222c'
 
 class App:
     def __init__(self,root,demo=False):
@@ -20,21 +20,31 @@ class App:
         self.workspace=None;self.approval_queue=[];self.approval_dialog=None;self.worker_threads=[]
         self.detail_mode='activity';self._shown_text=None
         self.busy=False;self.cancel=threading.Event();self.job=None;self.history=[];self.closed=False
-        self.window=tk.Tk();self.window.title('N · Coordinador de agentes');self.window.geometry('1120x800');self.window.minsize(820,600)
+        self.window=tk.Tk();self.window.title('N · Coordinador de agentes');self.window.geometry('1280x850');self.window.minsize(820,600)
         self.window.configure(bg=BG);self.window.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(self.window);style.theme_use('clam')
-        style.configure('TNotebook',background=BG,borderwidth=0);style.configure('TNotebook.Tab',background=PANEL,foreground=INK,padding=(18,10))
-        style.map('TNotebook.Tab',background=[('selected','#314157')]);style.configure('Treeview',background=PANEL,fieldbackground=PANEL,foreground=INK,rowheight=26)
-        style.configure('Treeview.Heading',background='#263140',foreground=INK)
+        style.configure('TNotebook',background=BG,borderwidth=1,bordercolor=EDGE,lightcolor=EDGE,darkcolor=EDGE);style.configure('TNotebook.Tab',background=PANEL,foreground=INK,padding=(18,10))
+        style.map('TNotebook.Tab',background=[('selected',EDGE)]);style.configure('Treeview',background=PANEL,fieldbackground=PANEL,foreground=INK,rowheight=26)
+        style.configure('Treeview.Heading',background=BUTTON,foreground=ACCENT,font=('DejaVu Sans Mono',10,'bold'))
+        style.configure('Treeview.Heading',bordercolor=EDGE,lightcolor=EDGE,darkcolor=EDGE)
+        style.map('Treeview',background=[('selected','#0d4050')],foreground=[('selected',ACCENT)])
+        style.configure('Treeview',font=('DejaVu Sans Mono',10),bordercolor=EDGE,lightcolor=EDGE,darkcolor=EDGE)
+        style.configure('TNotebook.Tab',font=('DejaVu Sans Mono',10,'bold'),bordercolor=EDGE,lightcolor=EDGE,darkcolor=EDGE)
+        style.configure('TCombobox',fieldbackground=BUTTON,background=BUTTON,foreground=INK,arrowcolor=ACCENT)
+        style.map('TCombobox',fieldbackground=[('readonly',BUTTON)],foreground=[('readonly',INK)])
+        style.configure('Horizontal.TProgressbar',background=ACCENT,troughcolor=BG,bordercolor=EDGE,thickness=8)
+        for option,value in [('background',BUTTON),('activeBackground',EDGE),('troughColor',BG),('highlightThickness',0),('borderWidth',0)]:self.window.option_add('*Scrollbar.'+option,value)
         head=tk.Frame(self.window,bg=BG);self.header=head;head.pack(fill='x',padx=20,pady=(10,8))
-        tk.Label(head,text='N',bg=BG,fg=INK,font=('DejaVu Serif',30,'bold')).pack(side='left',padx=(0,15))
-        tk.Label(head,text='TU EQUIPO, PASO A PASO\nConexiones gratuitas · sin modelos locales',justify='left',bg=BG,fg=SOFT,font=('DejaVu Sans',11)).pack(side='left')
+        tk.Label(head,text='N',bg=BG,fg=ACCENT,font=('DejaVu Serif',42,'bold')).pack(side='left',padx=(0,15))
+        tk.Label(head,text='ASISTENTE COORDINADOR\nMODELOS GRATUITOS · ARCHIVOS · CÓDIGO · SUBAGENTES',justify='left',bg=BG,fg=SOFT,font=('DejaVu Sans',11)).pack(side='left')
         project_bar=tk.Frame(self.window,bg=BG);self.project_bar=project_bar;project_bar.pack(fill='x',padx=20,pady=(0,8))
         self.button(project_bar,'Ajustes',self.settings).pack(side='right')
         self.button(project_bar,'Elegir proyecto…',self.choose_project).pack(side='left')
         self.project_label=tk.StringVar(value='Sin proyecto · conversación y análisis, sin herramientas de archivos')
         tk.Label(project_bar,textvariable=self.project_label,bg=BG,fg=SOFT,anchor='w',wraplength=480).pack(side='left',padx=12)
-        self.tabs=ttk.Notebook(self.window);self.tabs.pack(fill='both',expand=True,padx=20)
+        self.body=tk.Frame(self.window,bg=BG);self.body.pack(fill='both',expand=True,padx=20)
+        self.build_core()
+        self.tabs=ttk.Notebook(self.body);self.tabs.pack(fill='both',expand=True)
         chat=tk.Frame(self.tabs,bg=PANEL);team=tk.Frame(self.tabs,bg=PANEL);self.tabs.add(chat,text='Conversación');self.tabs.add(team,text='Equipo de agentes')
         self.chat=self.text(chat);self.chat.pack(fill='both',expand=True,padx=12,pady=12);self.chat.configure(state='disabled')
         self.write('N','Hola, Razz. Elige un proyecto para trabajar con archivos y código. Te mostraré cada cambio y comprobación antes de ejecutarlos. También puedes preparar un equipo y revisar sus encargos.')
@@ -80,23 +90,50 @@ class App:
         self.button(bottom,'Guardar informe .md',self.export).pack(side='left',padx=8)
         self.recent=self.button(bottom,'Trabajos guardados',self.restore);self.recent.pack(side='left')
         self.review_button=self.button(bottom,'Revisar acción pendiente',self.raise_review)
-        foot=tk.Frame(self.window,bg=BG);foot.pack(side='bottom',fill='x',padx=20,pady=12);self.tabs.pack_forget();self.tabs.pack(fill='both',expand=True,padx=20)
+        foot=tk.Frame(self.window,bg=BG);foot.pack(side='bottom',fill='x',padx=20,pady=12);self.body.pack_forget();self.body.pack(fill='both',expand=True,padx=20)
         self.status=tk.StringVar(value='Listo · Sin voz · Sin modelos locales')
         tk.Label(foot,textvariable=self.status,bg=BG,fg=ACCENT,anchor='w',wraplength=840).pack(side='left',fill='x',expand=True)
         self.stop=self.button(foot,'Detener',self.stop_work);self.stop.pack(side='right')
         self.controls();self.input.focus_set();self.poll_id=self.window.after(80,self.poll)
-        self._compact=None;self.window.bind('<Configure>',self.responsive)
-    def button(self,parent,text,command):return tk.Button(parent,text=text,command=command,bg='#29374a',fg=INK,activebackground='#3c536e',activeforeground='white',relief='flat',cursor='hand2',padx=12,pady=6)
-    def text(self,parent,**kwargs):return tk.Text(parent,bg=BG,fg=INK,insertbackground=INK,wrap='word',relief='flat',font=('DejaVu Sans',11),padx=10,pady=10,**kwargs)
+        self._compact=None;self._core_hidden=None;self.window.bind('<Configure>',self.responsive)
+    def button(self,parent,text,command):return tk.Button(parent,text=text,command=command,bg=BUTTON,fg=ACCENT,activebackground=EDGE,activeforeground='white',relief='flat',cursor='hand2',font=('DejaVu Sans Mono',10,'bold'),highlightthickness=1,highlightbackground=EDGE,padx=10,pady=6)
+    def text(self,parent,**kwargs):return tk.Text(parent,bg=BG,fg=INK,insertbackground=INK,wrap='word',relief='flat',font=('DejaVu Sans Mono',11),highlightthickness=1,highlightbackground=EDGE,highlightcolor=ACCENT,padx=10,pady=10,**kwargs)
     def write(self,who,text):
         self.chat.configure(state='normal');self.chat.insert('end',who+'\n'+str(text)+'\n\n');self.chat.see('end');self.chat.configure(state='disabled')
     def responsive(self,event):
         if event.widget is not self.window:return
+        hidden=event.width<1100 or event.height<700
+        if hidden!=self._core_hidden:
+            self._core_hidden=hidden
+            if hidden:self.core_frame.pack_forget()
+            else:self.core_frame.pack(side='left',fill='y',padx=(0,12),before=self.tabs)
         compact=event.height<700
         if compact!=self._compact:
             self._compact=compact;self.table.configure(height=2 if compact else 4)
             if compact:self.header.pack_forget()
             else:self.header.pack(fill='x',padx=20,pady=(10,8),before=self.project_bar)
+    def build_core(self):
+        self.core_frame=tk.Frame(self.body,bg=BG,highlightbackground=EDGE,highlightthickness=1,width=250)
+        self.core_frame.pack(side='left',fill='y',padx=(0,12));self.core_frame.pack_propagate(False)
+        tk.Label(self.core_frame,text='◈  NÚCLEO DE N  ◈',bg=BG,fg=SOFT,font=('DejaVu Sans Mono',11,'bold')).pack(pady=(18,4))
+        self.core=tk.Canvas(self.core_frame,bg=BG,highlightthickness=0,height=300);self.core.pack(fill='x',padx=8)
+        self.core_mode=tk.StringVar(value='LISTO');self._core_signature=None
+        tk.Label(self.core_frame,textvariable=self.core_mode,bg=BG,fg=ACCENT,font=('DejaVu Sans Mono',12,'bold')).pack(pady=8)
+        for label,action in [('CONVERSACIÓN',lambda:self.tabs.select(0)),('EQUIPO DE AGENTES',lambda:self.tabs.select(1))]:self.button(self.core_frame,label,action).pack(fill='x',padx=12,pady=5)
+        tk.Label(self.core_frame,text='Revisa cada acción.\nConsulta el avance de cada agente.\nGuarda el resultado en Markdown.',justify='left',bg=BG,fg=SOFT,font=('DejaVu Sans Mono',9),wraplength=220).pack(padx=12,pady=20)
+        tk.Label(self.core_frame,text='SIN VOZ · SIN MODELOS LOCALES',bg=BG,fg=SOFT,font=('DejaVu Sans Mono',8)).pack(side='bottom',pady=18)
+        self.core.bind('<Configure>',lambda event:self.draw_core())
+    def draw_core(self):
+        w=self.core.winfo_width();h=self.core.winfo_height();mode=self.core_mode.get();signature=(w,h,mode)
+        if signature==self._core_signature:return
+        self._core_signature=signature;self.core.delete('all');cx=w/2;cy=h/2;r=min(w*.44,130)
+        for x in range(0,w,22):self.core.create_line(x,0,x,h,fill=BUTTON)
+        for y in range(0,h,22):self.core.create_line(0,y,w,y,fill=BUTTON)
+        for factor in (1,.88,.73):self.core.create_oval(cx-r*factor,cy-r*factor,cx+r*factor,cy+r*factor,outline=EDGE)
+        for start in (8,104,202,286):self.core.create_arc(cx-r,cy-r,cx+r,cy+r,start=start,extent=55,style='arc',outline=ACCENT,width=2)
+        self.core.create_oval(cx-r*.58,cy-r*.58,cx+r*.58,cy+r*.58,fill=BUTTON,outline=ACCENT,width=2)
+        self.core.create_text(cx,cy-6,text='N',fill=ACCENT,font=('DejaVu Serif',62,'bold'))
+        self.core.create_text(cx,cy+r+30,text='◉  '+mode+'  ◉',fill='#42edb6' if mode=='LISTO' else '#ffc56c',font=('DejaVu Sans Mono',10,'bold'))
     def goal_mode(self,editing,force=False):
         if self.busy and not force:return
         self.goal_area.pack_forget();self.goal_summary_frame.pack_forget()
@@ -104,6 +141,9 @@ class App:
         frame.pack(fill='x',before=self.team_controls,padx=0 if editing else 12,pady=0 if editing else (8,0))
         if editing:self.goal.focus_set()
     def controls(self):
+        mode='TRABAJANDO' if self.busy else 'LISTO'
+        if self.core_mode.get()!=mode:self.core_mode.set(mode)
+        self.draw_core()
         state='disabled' if self.busy else 'normal'
         for button in (self.send,self.prepare,self.recent):button.configure(state=state)
         selected=bool(self.table.selection())

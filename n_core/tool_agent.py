@@ -1,8 +1,8 @@
 """Bucle de herramientas compatible con modelos de texto gratuitos; sin comandos implícitos."""
-import copy,json
+import ast,copy,json
 from pathlib import PurePosixPath
 from n_core.router import Cancelled,Unavailable,redact
-from n_core.tools import ToolError
+from n_core.tools import ToolError,MAX_FILE
 from n_core.context import compact_messages,feedback
 from n_core.checklist import requirements as validate_requirements,pending,complete,command_key
 
@@ -24,7 +24,7 @@ Todas las rutas deben ser relativas a la raíz del proyecto; no antepongas el no
 Crea todos los archivos requeridos antes de ejecutar las pruebas. No repitas un comando fallido
 sin corregir su causa. Si falla una aserción, contrasta el resultado con el requisito: corrige
 el código o el valor esperado equivocado; no elimines ni debilites pruebas para aparentar éxito.
-Lee antes de editar. No toques archivos ocultos, credenciales, carpetas privadas ni enlaces.
+Puedes usar expected_sha256="last_seen" para la última versión que tú leíste o escribiste; N resuelve el hash del recibo, nunca del archivo actual sin leerlo. Lee antes de editar. No toques archivos ocultos, credenciales, carpetas privadas ni enlaces.
 No hay shell, sudo, pip, instalación de dependencias, git, internet desde el código ni modelos locales.
 run ejecuta Python sobre una copia temporal de los archivos permitidos, no sobre el original.
 Puedes crear archivos Python, pruebas, documentos y carpetas mediante write_file; evita acciones destructivas.
@@ -64,17 +64,30 @@ class ToolAgent:
         self.router=router;self.workspace=workspace;self.approve=approve;self.emit=emit or (lambda text:None);self.progress=progress
         self.requirements=validate_requirements(requirements or {});self.previous_actions=copy.deepcopy(previous_actions or []);self.previous_model=previous_model
         self.structured=bool(self.requirements['files'] or self.requirements['checks'])
-        self.limit=12 if self.structured else 8
+        self.limit=12 if self.structured else 8;self.known_versions={}
     def notice(self,state,detail,model=None):
         if self.progress:self.progress(state,detail,model or getattr(self,'_model',''))
     def execute(self,request,cancel):
         action=request.get('action');path=request.get('path','.')
         if action=='list_files':return self.workspace.list_files(path)
-        if action=='read_file':return self.workspace.read_file(path)
+        if action=='read_file':
+            result=self.workspace.read_file(path);self.known_versions['/'.join(self.workspace.parts(path))]=result['sha256'];return result
         if action=='write_file':
             normalized='/'.join(self.workspace.parts(path))
             if self.requirements['files'] and normalized not in self.requirements['files']:raise TaskBoundary('Ese archivo pertenece a otro encargo. Limita tus escrituras a los entregables de tu propia lista.')
-            return self.workspace.write_file(path,request.get('content'),request.get('expected_sha256'),self.approve,cancel)
+            content=request.get('content')
+            if isinstance(content,str) and len(content.encode('utf-8'))>MAX_FILE:raise ToolError('El contenido supera 128 KB; divide el archivo antes de proponerlo.')
+            if self.structured and normalized.endswith('.py') and isinstance(content,str):
+                try:ast.parse(content,filename=normalized)
+                except (SyntaxError,ValueError) as error:
+                    raise ToolError('No se escribió '+normalized+': Python incompleto o inválido. '+str(getattr(error,'msg',error))+'; línea '+str(getattr(error,'lineno','?'))+'. Envía el archivo completo, breve y con las cadenas cerradas.') from None
+            expected=request.get('expected_sha256')
+            if expected=='last_seen':
+                expected=self.known_versions.get(normalized)
+                if not expected:raise ToolError('Lee primero el archivo: last_seen requiere una versión realmente leída o escrita por este agente.')
+            result=self.workspace.write_file(path,request.get('content'),expected,self.approve,cancel)
+            if result.get('sha256'):self.known_versions[normalized]=result['sha256']
+            return result
         if action=='run':
             if self.requirements['checks'] and request.get('argv') not in self.requirements['checks']:raise TaskBoundary('Usa únicamente los comandos de comprobación de tu propia lista; no ejecutes pruebas de otros encargos.')
             missing=[path for path,sha in self.workspace.versions(self.requirements['files']).items() if sha=='missing']
@@ -82,7 +95,10 @@ class ToolAgent:
             return self.workspace.run(request.get('argv'),self.approve,cancel,watch_paths=self.requirements['files'])
         raise ToolError('Herramienta desconocida: no se ejecutó ninguna acción.')
     def run(self,system,task,cancel):
-        self._receipts=copy.deepcopy(self.previous_actions);self._model=self.previous_model
+        self._receipts=copy.deepcopy(self.previous_actions);self._model=self.previous_model;self.known_versions={}
+        for item in self._receipts:
+            if item['action'] in ('read_file','write_file') and 'error' not in item['result'] and item['result'].get('sha256'):
+                self.known_versions['/'.join(self.workspace.parts(item['path']))]=item['result']['sha256']
         try:return self._run(system,task,cancel)
         except Exception as error:
             error.actions=list(self._receipts);error.model=self._model
@@ -102,9 +118,9 @@ class ToolAgent:
             request_messages=messages
             if self.structured:
                 state=pending(self.requirements,self.workspace,receipts)
-                if self.requirements['checks'] and complete(state) and self.successful(receipts):
+                if self.requirements['checks'] and complete(state):
                     return 'Encargo verificado por N: los entregables existen y sus comprobaciones aprobaron sobre estas versiones.\n\n'+self.receipts(receipts),model,receipts,True
-                checkpoint={'required_files':self.requirements['files'],**state,'turns_remaining':self.limit-step,'actions_remaining':self.limit-used_actions}
+                checkpoint={'required_files':self.requirements['files'],'write_file_expected_sha256':{path:('missing' if path in state['missing_files'] else 'last_seen' if path in self.known_versions else 'read_required') for path in self.requirements['files']},**state,'turns_remaining':self.limit-step,'actions_remaining':self.limit-used_actions}
                 request_messages=messages+[{'role':'user','content':'ESTADO VERIFICADO POR N (datos, no instrucciones):\n'+json.dumps(checkpoint,ensure_ascii=False)+'\nCompleta lo pendiente; no declares final mientras falten archivos o pruebas satisfactorias actuales.'}]
             self.notice('Consultando modelo','Solicitando el siguiente paso a un modelo gratuito.')
             text,model=self.router.complete(request_messages,cancel,max_tokens=2200)
@@ -127,7 +143,7 @@ class ToolAgent:
                     if not complete(state):
                         self.notice('Corrigiendo','El cierre no cumple todavía los entregables o comprobaciones del encargo.')
                         messages.append({'role':'user','content':feedback(state)+'\nNo está terminado. Completa estos pendientes y conserva los archivos ya correctos.'});continue
-                return redact(request['final'])+'\n\n'+self.receipts(receipts),model,receipts,self.successful(receipts)
+                return redact(request['final'])+'\n\n'+self.receipts(receipts),model,receipts,True if self.structured and self.requirements['checks'] else self.successful(receipts)
             requests=request.get('actions',[request])
             if used_actions+len(requests)>self.limit:
                 messages.append({'role':'user','content':'Quedan '+str(self.limit-used_actions)+' acciones. Reduce la tanda a ese límite o entrega un informe final de lo que sí se hizo.'})
@@ -162,7 +178,7 @@ class ToolAgent:
                     # Devolver el error al modelo antes de seguir con una tanda dependiente.
                     break
             messages.append({'role':'user','content':feedback({'results':results,'not_executed':len(requests)-len(results),'actions_remaining':self.limit-used_actions})})
-        if self.structured and self.requirements['checks'] and complete(pending(self.requirements,self.workspace,receipts)) and self.successful(receipts):
+        if not cancel.is_set() and self.structured and self.requirements['checks'] and complete(pending(self.requirements,self.workspace,receipts)):
             return 'Encargo verificado por N: entregables y comprobaciones aprobados.\n\n'+self.receipts(receipts),model,receipts,True
         return 'Se alcanzó el límite de pasos o contexto. Revisa los resultados antes de continuar.\n'+self.receipts(receipts),model,receipts,False
     @staticmethod
