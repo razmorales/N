@@ -108,4 +108,13 @@ N retomó el caso del puerto explícito cero, escribió la corrección y la prue
 
 En Cómo usar N → Mejorar N y ver aprendizaje, **Detectar y completar una mejora con respaldo** inicia un solo ciclo autónomo. N recibe fuentes reales de texto, actividad y métricas, elige un hallazgo, crea una regresión que debe fallar antes de la corrección y la conserva protegida. Aplica únicamente si aprueban las pruebas originales y las nuevas, con versiones comprobadas y respaldo. Después hay que reiniciar N para activar el cambio. Si no demuestra una mejora, no aplica nada; una pausa puede retomarse desde el mismo panel.
 
-Este modo no cambia permisos ni conexiones y no edita su ejecutor. Usa un agente y conserva la elección explícita de IA local o gratuita en línea. No ejecuta revisiones periódicas por su cuenta. En la prueba real eligió y corrigió la tolerancia de `activity.visible` a un registro sin estado, sin que Codex le asignara ese problema. [Informe del ciclo y sus límites](docs/REVISION_AUTONOMA_2026-12-19.md).
+Este modo no cambia permisos ni conexiones y no edita su ejecutor. Usa un agente y conserva la elección explícita de IA local o gratuita en línea. El botón sigue permitiendo un ciclo manual; la revisión automática durante el reposo se describe a continuación. En la prueba real eligió y corrigió la tolerancia de `activity.visible` a un registro sin estado, sin que Codex le asignara ese problema. [Informe del ciclo y sus límites](docs/REVISION_AUTONOMA_2026-12-19.md).
+
+
+## Revisión automática durante el reposo
+
+La opción **Revisarme automáticamente cuando esté libre** está activada por defecto y puede desactivarse en Mejorar N. Mientras N esté abierto, espera cinco minutos sin actividad, sin tareas activas o en espera ni borradores pendientes. Inicia un solo ciclo de baja prioridad cada 24 horas; conserva el horario entre reinicios y reutiliza la cola ligera de la ventana, sin otro sondeo de red.
+
+Este modo automático solo funciona con la IA gratuita en línea seleccionada: no cambia el modo ni carga Ollama. Si escribes o pulsas un control, solicita pausar la revisión. Las cuotas con plazo válido pueden reintentarse tras al menos una hora, con hasta tres intentos por ciclo. Un fallo no abre un bucle de consultas.
+
+Se mantienen el hallazgo independiente, la prueba que debe fallar primero, la regresión protegida, las pruebas originales, las versiones exactas y el respaldo. Al aplicar una mejora, N se reinicia automáticamente después de guardar mensajes pendientes, objetivo, historial reciente, pestaña y trabajo guardado. El bloqueo de instancia se libera antes del reinicio. Los textos recientes se conservan en datos privados; si una carpeta cambió se solicita elegirla de nuevo. El cierre pedido por el usuario tiene prioridad. No ejecuta revisiones con N cerrado.

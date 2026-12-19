@@ -1,5 +1,5 @@
 """Interfaz Tk ligera: ninguna llamada de red se realiza en el hilo de la ventana."""
-import copy,gc,json,os,queue,threading,tkinter as tk
+import copy,gc,json,os,queue,threading,time,tkinter as tk
 from datetime import datetime
 from tkinter import ttk,messagebox,simpledialog,filedialog
 from pathlib import Path
@@ -9,6 +9,7 @@ from n_core.store import Store
 from n_core.guide import GUIDE,EXAMPLE
 from n_core.improvement import Improvement
 from n_core.self_review import SelfReview
+from n_core.idle_review import IdleReview,IDLE_SECONDS
 from n_core.continuity import pending_wait,due,cancel_wait
 from n_core.agents import Coordinator,SYSTEM,report
 from n_core.tools import Workspace,ToolError
@@ -25,8 +26,9 @@ class App:
         self.workspace=None;self.approval_queue=[];self.approval_dialog=None;self.worker_threads=[]
         self.detail_mode='activity';self._shown_text=None;self.help_window=None;self.restart_required=False;self.auto_start_improvement=False;self.self_improvement_id=None;self.auto_verify_improvement=False
         self.busy=False;self.cancel=threading.Event();self.job=None;self.history=[];self.closed=False
+        self.review_schedule=IdleReview(root);self.last_activity=time.monotonic();self.background_review=False;self.relaunch=False;self.closing_requested=False;self.background_restart=False;self.foreground_queued=False
         self.window=tk.Tk();self.window.title('N · Coordinador de agentes');self.window.geometry('1280x850');self.window.minsize(820,600)
-        self.window.configure(bg=BG);self.window.protocol('WM_DELETE_WINDOW',self.close)
+        self.window.configure(bg=BG);self.window.protocol('WM_DELETE_WINDOW',self.user_close)
         style=ttk.Style(self.window);style.theme_use('clam')
         style.configure('TNotebook',background=BG,borderwidth=1,bordercolor=EDGE,lightcolor=EDGE,darkcolor=EDGE);style.configure('TNotebook.Tab',background=PANEL,foreground=INK,padding=(18,10))
         style.map('TNotebook.Tab',background=[('selected',EDGE)]);style.configure('Treeview',background=PANEL,fieldbackground=PANEL,foreground=INK,rowheight=26)
@@ -106,7 +108,9 @@ class App:
         self.stop=self.button(foot,'Detener',self.stop_work);self.stop.pack(side='right')
         self.controls();self.input.focus_set();self.poll_id=self.window.after(80,self.poll)
         self._compact=None;self._core_hidden=None;self.window.bind('<Configure>',self.responsive)
-        if not self.demo:self.window.after_idle(self.resume_saved_wait)
+        self.window.bind_all('<KeyPress>',self.note_activity,add='+');self.window.bind_all('<ButtonPress>',self.note_activity,add='+');self.window.bind_all('<MouseWheel>',self.note_activity,add='+')
+        restored=self.restore_desktop()
+        if not self.demo and not restored:self.window.after_idle(self.resume_saved_wait)
     def button(self,parent,text,command):return tk.Button(parent,text=text,command=command,bg=BUTTON,fg=ACCENT,activebackground=EDGE,activeforeground='white',relief='flat',cursor='hand2',font=('DejaVu Sans Mono',10,'bold'),highlightthickness=1,highlightbackground=EDGE,padx=10,pady=6)
     def text(self,parent,**kwargs):return tk.Text(parent,bg=BG,fg=INK,insertbackground=INK,wrap='word',relief='flat',font=('DejaVu Sans Mono',11),highlightthickness=1,highlightbackground=EDGE,highlightcolor=ACCENT,padx=10,pady=10,**kwargs)
     def write(self,who,text):
@@ -249,6 +253,7 @@ class App:
         self.cancel_waiting()
         self.launch(lambda cancel:self.coordinator.prepare(goal,cancel,focused=True) if self.self_improvement_id else self.coordinator.prepare(goal,cancel),'prepared')
     def run_team(self):
+        self.foreground_queued=False
         if not self.job or self.busy:return
         if self.job['status']=='Completado' and all(t['status']=='Completada' for t in self.job['tasks']):
             self.status.set('El equipo ya terminó. Puedes consultar o guardar el informe.');return
@@ -354,11 +359,63 @@ class App:
         self.button(footer,'Mejorar N y ver aprendizaje',self.improvement_panel).pack(anchor='w',pady=(4,0))
         dialog.protocol('WM_DELETE_WINDOW',close);dialog.bind('<Escape>',lambda event:close())
         return dialog
+    def note_activity(self,event=None):
+        self.last_activity=time.monotonic()
+        if self.background_review:
+            self.cancel.set();self.status.set('Pausando la revisión de fondo para darte prioridad; tus textos se conservan.')
+    def review_draft(self):
+        goal=self.goal.get('1.0','end').strip()
+        return bool(self.input.get().strip() or goal and (not self.job or goal!=self.job['goal']))
+    def tick_background_review(self):
+        if self.demo or self.closed or self.busy or self.restart_required or self.closing_requested or self.foreground_queued:return
+        if not self.review_schedule.enabled or self.review_schedule.clock()<self.review_schedule.state['next_at']:return
+        idle=time.monotonic()-self.last_activity
+        if idle<IDLE_SECONDS or self.review_draft():return
+        if self.approval_dialog or self.approval_queue or any(isinstance(w,tk.Toplevel) for w in self.window.winfo_children()):return
+        if self.job and self.job.get('status') in ('Trabajando','Preparado','Esperando cuota'):return
+        try:mode=self.router.mode()
+        except Unavailable:return
+        if not self.review_schedule.due(idle,True,mode) or not self.review_schedule.claim():return
+        self.background_review=True;engine=SelfReview(self.project,self.router,lambda *event:self.events.put(event))
+        self.launch(lambda token:self.review_schedule.execute(engine,token),'background_review')
+    def set_background_review(self,value):
+        self.review_schedule.set_enabled(value)
+        if not value and self.background_review:self.cancel.set()
+    def save_desktop(self):
+        if self.job:self.store.save(self.job)
+        self.review_schedule.save_desktop({'input':self.input.get()[:6000],'goal':self.goal.get('1.0','end').strip()[:6000],'chat':self.chat.get('1.0','end')[-100000:],'history':[{'role':row.get('role','user'),'content':str(row.get('content',''))[:10000]} for row in self.history[-10:] if isinstance(row,dict)],'job_id':self.job.get('id') if self.job else None,'workspace':str(self.workspace.root) if self.workspace else None,'workspace_identity':[os.fstat(self.workspace.fd).st_dev,os.fstat(self.workspace.fd).st_ino] if self.workspace else None,'tab':self.tabs.index(self.tabs.select())})
+    def restore_desktop(self):
+        snapshot=self.review_schedule.take_desktop()
+        if not snapshot:return False
+        # Los textos se restauran incluso si la carpeta o el trabajo ya no existen.
+        self.input.insert(0,str(snapshot.get('input',''))[:6000]);self.goal.delete('1.0','end');self.goal.insert('1.0',str(snapshot.get('goal',''))[:6000])
+        history=snapshot.get('history',[]);self.history=history[-10:] if isinstance(history,list) else []
+        if isinstance(snapshot.get('chat'),str):
+            self.chat.configure(state='normal');self.chat.delete('1.0','end');self.chat.insert('1.0',snapshot['chat'][-100000:]);self.chat.configure(state='disabled')
+        if snapshot.get('job_id'):
+            job=self.store.load(snapshot['job_id'])
+            if job:self.job=recovered(job)
+        if snapshot.get('workspace'):
+            try:
+                workspace=Workspace(snapshot['workspace'],self.project);info=os.fstat(workspace.fd)
+                if snapshot.get('workspace_identity')!=[info.st_dev,info.st_ino]:workspace.close();raise ToolError('La carpeta del proyecto cambió.')
+                self.workspace=workspace;self.project_label.set('Proyecto: '+str(workspace.root))
+            except (ToolError,OSError):self.status.set('Textos recuperados. Vuelve a elegir el proyecto antes de continuar.')
+        self.tabs.select(1 if snapshot.get('tab')==1 else 0);self.refresh();self.controls();return True
+    def restart_after_review(self):
+        if self.closing_requested or self.closed:return
+        if self.busy or any(t.is_alive() for t in self.worker_threads):self.window.after(100,self.restart_after_review);return
+        self.save_desktop();self.relaunch=True;self.close()
+    def user_close(self):
+        self.closing_requested=True;self.relaunch=False;self.close()
     def improvement_panel(self):
         if self.busy:return self.status.set('Termina o detén el trabajo antes de preparar una mejora de N.')
         manager=Improvement(self.project);session=manager.find(self.workspace.root if self.workspace else None)
         dialog=tk.Toplevel(self.window);dialog.title('Mejorar N');dialog.configure(bg=PANEL)
         tk.Label(dialog,text='MEJORAR N CON PRUEBAS',bg=PANEL,fg=ACCENT,font=('DejaVu Sans Mono',13,'bold')).pack(anchor='w',padx=16,pady=12)
+        automatic=tk.BooleanVar(value=self.review_schedule.enabled)
+        tk.Checkbutton(dialog,text='Revisarme automáticamente cuando esté libre',variable=automatic,command=lambda:self.set_background_review(automatic.get()),bg=PANEL,fg=INK,selectcolor=BG,activebackground=PANEL).pack(anchor='w',padx=16,pady=4)
+        tk.Label(dialog,text='Tras 5 minutos sin actividad en N; un ciclo nuevo cada 24 horas.\nSolo IA gratuita en línea. Pausa si escribes y conserva tus textos al reiniciar.',justify='left',bg=PANEL,fg=SOFT).pack(anchor='w',padx=16,pady=(0,8))
         facts=self.store.lesson_summary()
         tk.Label(dialog,text='Aprendizaje verificado: '+str(facts['verified_jobs'])+' trabajos, '+str(facts['checks'])+' comprobaciones aprobadas.\nN conserva métricas de los resultados y las usa como contexto en ese proyecto.\nNo entrena el modelo ni cambia sus permisos.\n\nLas mejoras de código se preparan en una copia sin claves ni datos privados.\nAntes de aplicarlas, N ejecuta las pruebas originales y las de la copia\nen aislamiento. Podrás revisar los cambios y aplicarlos con respaldo.'+('\n\nPatrones aprendidos:\n'+'\n'.join('• '+line for line in facts.get('lessons',[])) if facts.get('lessons') else ''),justify='left',bg=PANEL,fg=INK,wraplength=650).pack(anchor='w',padx=16,pady=8)
         def autonomous_review(resume=None):
@@ -517,7 +574,7 @@ class App:
         # Consumir la espera antes de encolar, sin consultas ni otro temporizador periódico.
         self.job.pop('next_retry_at',None);self.job['status']='Pausado';self.job['deferred_resumes']=self.job.get('deferred_resumes',0)+1;self.store.save(self.job)
         self.status.set('La espera terminó; N retomará los pendientes con el mismo modo y proyecto.')
-        self.window.after_idle(self.run_team)
+        self.foreground_queued=True;self.window.after_idle(self.run_team)
     def stop_work(self):
         if not self.busy and self.cancel_waiting():return
         self.cancel.set();self.status.set('Deteniendo… La solicitud en curso puede tardar hasta su tiempo de espera; no se iniciarán más tareas.')
@@ -542,7 +599,15 @@ class App:
                 if kind=='finished' and self.self_improvement_id and self.job['status']=='Completado' and self.job.get('autonomous') is True:self.auto_verify_improvement=True
                 self.status.set('Revisa los encargos y pulsa Iniciar equipo.' if kind=='prepared' else 'Equipo: '+data['status'])
             elif kind=='auto_job':
+                if self.background_review:continue
                 self.job=data;self.goal.configure(state='normal');self.goal.delete('1.0','end');self.goal.insert('1.0',data['goal']);self.goal_summary.set('Objetivo: '+data['goal'][:160]);self.tabs.select(1);self.refresh()
+            elif kind=='background_review':
+                review=data.get('review') or {};description='Revisión automática: '+('Pausado' if data.get('error') else review.get('status','Pausado'))
+                if review.get('finding'):description+='\nN detectó: '+review['finding']['problem']
+                if data.get('error'):description+='\n'+data['error']
+                if review.get('application'):
+                    self.restart_required=True;self.background_restart=True;description+='\nMejora verificada, aplicada con respaldo. N se reiniciará conservando tus textos.'
+                self.write('Automejora de fondo',description);self.status.set(description.splitlines()[0])
             elif kind=='self_review':
                 if data.get('job'):
                     self.job=data['job']
@@ -569,7 +634,12 @@ class App:
                     picker.configure(values=[auto]+names);hint.set(error or 'Instalados: '+', '.join(names));button.configure(state='normal')
             elif kind=='error':self.status.set(str(data).splitlines()[0][:230]+' · Detalles en Conversación.');self.write('Aviso',data)
             elif kind=='idle':
-                self.busy=False;self.controls();self.refresh()
+                self.busy=False
+                was_background=self.background_review;self.background_review=False
+                self.controls();self.refresh()
+                if was_background and self.background_restart:
+                    self.background_restart=False
+                    if not self.closing_requested:self.window.after_idle(self.restart_after_review)
                 if self.auto_start_improvement:
                     self.auto_start_improvement=False
                     if not self.cancel.is_set() and self.job and self.job['status']=='Preparado':self.window.after_idle(self.run_team)
@@ -588,6 +658,7 @@ class App:
         self.next_approval()
         if self.approval_dialog is None:self.review_button.pack_forget()
         self.maybe_continue()
+        self.tick_background_review()
         self.poll_id=self.window.after(80 if self.busy else (2000 if self.window.winfo_viewable() else 4000),self.poll)
     def close(self):
         if self.closed:return

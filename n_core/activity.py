@@ -46,7 +46,7 @@ def recovered(job):
     if job.get('status')=='Trabajando':
         job['status']='Pausado';seq=max([t.get('live',{}).get('seq',0) for t in job['tasks']]+[job.get('activity_seq',0)])
         for task in job['tasks']:
-            if task['status']=='Completada':continue
+            if task.get('status')=='Completada':continue
             seq+=1;task['status']='Pausada'
             apply_event(job,{'job_id':job['id'],'task_id':task['id'],'seq':seq,'time':time.time(),'state':'Pausada',
                             'detail':'La sesión anterior se interrumpió. No hay un agente ejecutándose; puedes reanudar.', 'model':task.get('model','')})

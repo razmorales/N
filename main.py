@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """N: agente coordinador sin voz, con IA gratuita en línea o local. Ejecuta python3 main.py."""
-import argparse,fcntl,os,signal
+import argparse,fcntl,os,signal,sys
 from pathlib import Path
 
 def main():
@@ -16,9 +16,12 @@ def main():
         from n_core.ui import App
         app=App(root,demo=args.demo)
         def close_requested(*_args):
-            if not app.closed:app.window.after(0,app.close)
+            app.relaunch=False;app.closing_requested=True
+            if not app.closed:app.window.after(0,app.user_close)
         signal.signal(signal.SIGTERM,close_requested)
         signal.signal(signal.SIGINT,close_requested)
         app.run_forever()
+        relaunch=app.relaunch and not app.closing_requested
+    if relaunch and not app.closing_requested:os.execv(sys.executable,[sys.executable,str(root/'main.py')])
     return 0
 if __name__=='__main__':raise SystemExit(main())
