@@ -125,3 +125,9 @@ Se mantienen el hallazgo independiente, la prueba que debe fallar primero, la re
 La preparación y verificación ya no usan el indicador de ocupado ni la cancelación de tus tareas. Hay una línea separada de progreso y **Pausar revisión**, que no detiene tu conversación o tu equipo. Se permiten como máximo dos consultas simultáneas en total y una de mantenimiento; las solicitudes de usuario en espera tienen prioridad. No se amplían los modelos ni se habilitan pagos.
 
 Una mejora verificada queda **Lista para aplicar**. Se conserva en la copia y no se instala mientras escribes o ejecutas tareas. Al volver a dejar N libre cinco minutos se comprueban las versiones y se aplica con respaldo, sin nuevas consultas al modelo. El reinicio también espera reposo y conserva textos y trabajo. [Informe de concurrencia](docs/MEJORA_CONCURRENTE_2026-12-19.md).
+
+## Continuidad entre modelos gratuitos
+
+Si un modelo agota su cuota, N prueba otra ruta gratuita disponible conservando el encargo y sus recibos. Al agotar Groq pasa al respaldo configurado sin esperar su cuota; OpenRouter prueba hasta 16 rutas verificadas por solicitud. Chat y mantenimiento comparten las rutas temporalmente agotadas y la cuota diaria conocida, evitando repetir peticiones inútiles. Se mantienen el límite de dos consultas simultáneas y todos los controles de precio cero.
+
+Esto no crea cuota: si todas las conexiones autorizadas se agotan, N guarda el trabajo y espera su recuperación. No abre cuentas, compra créditos ni cambia al modelo local por su cuenta. [Pruebas y automejora real](docs/CAMBIO_GRATUITO_2026-12-19.md).

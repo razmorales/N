@@ -13,7 +13,7 @@ GROQ_MODELS=('openai/gpt-oss-120b','qwen/qwen3.8-27b','openai/gpt-oss-20b')
 
 class GroqFree(Router):
     def __init__(self,*args,**kwargs):
-        super().__init__(*args,**kwargs);self.plain_models=set();self.cooldown_kind={};self.preferred_by_kind={}
+        super().__init__(*args,**kwargs);self.plain_models=set();self.cooldown_kind={};self.preferred_by_kind={};self.wait_for_quota=True
     def enabled(self):
         flag=self.root/'config/groq_free_enabled'
         return flag.is_file() and not flag.is_symlink() and flag.read_text().strip()=='free-no-billing'
@@ -85,8 +85,8 @@ class GroqFree(Router):
         while not self.slots.acquire(timeout=.1):
             if cancel.is_set():raise Cancelled('Trabajo detenido.')
         try:
-            deadline=time.monotonic()+90
-            for retry_round in range(3):
+            deadline=time.monotonic()+(90 if self.wait_for_quota else 0)
+            for retry_round in range(3 if self.wait_for_quota else 1):
                 self.wait_capacity(cancel,deadline)
                 with self.lock:
                     candidates=[name for name in names if self.cooldown.get(name,0)<=time.monotonic()]
@@ -143,7 +143,7 @@ class Connections:
     def __init__(self,root,emit=None,budget=None,low_priority=False):
         from n_core.request_budget import RequestBudget
         self.budget=budget or RequestBudget();self.low_priority=low_priority is True
-        self.root=Path(root);self.web=Web(self.root,mode=self.mode);self.ollama=LocalOllama(root,emit=emit);self.openrouter=Router(root,emit=emit);self.groq=GroqFree(root,emit=emit);self.local=threading.local();self.emit=emit or (lambda text:None)
+        self.root=Path(root);self.web=Web(self.root,mode=self.mode);self.ollama=LocalOllama(root,emit=emit);self.openrouter=Router(root,emit=emit);self.groq=GroqFree(root,emit=emit);self.local=threading.local();self.emit=emit or (lambda text:None);self.groq.wait_for_quota=False
     def mode(self):
         path=self.root/'config/ai_mode'
         if path.is_symlink():raise Unavailable('La configuración del modo de IA no es válida.')
@@ -167,7 +167,12 @@ class Connections:
             except Unavailable as error:errors.append(str(error))
         if not names:raise Unavailable(' · '.join(errors))
         return names
-    def background(self,emit=None):return Connections(self.root,emit=emit,budget=self.budget,low_priority=True)
+    def background(self,emit=None):
+        child=Connections(self.root,emit=emit,budget=self.budget,low_priority=True)
+        for parent,other in ((self.groq,child.groq),(self.openrouter,child.openrouter)):
+            other.cooldown=parent.cooldown;other.lock=parent.lock;other.quota_state=parent.quota_state
+        child.groq.cooldown_kind=self.groq.cooldown_kind
+        return child
     def complete(self,messages,cancel=None,max_tokens=1200):
         cancel=cancel or threading.Event()
         with self.budget.slot(self.low_priority,cancel):
@@ -190,6 +195,7 @@ class Connections:
             except CostViolation:raise
             except Unavailable as error:
                 errors.append(str(error));self.emit(str(error))
+                provider.wait_notice('Esta conexión no puede continuar; N probará la siguiente conexión gratuita configurada, conservando el trabajo.','Cambiando modelo gratuito')
                 if isinstance(error,TemporaryUnavailable):temporary.append(error.retry_after)
                 elif isinstance(error,DailyLimit):daily.append(error)
         if temporary:raise TemporaryUnavailable(' · '.join(errors),min(temporary))

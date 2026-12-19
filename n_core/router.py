@@ -38,7 +38,15 @@ class Router:
         self.opener=urllib.request.build_opener(NoRedirect())
         self.transport=transport or self._request
         self.lock=threading.Lock();self.slots=threading.BoundedSemaphore(2)
-        self.catalog=[];self.checked=0;self.preferred=None;self.cooldown={};self.route_local=threading.local();self.daily_reset=0;self.daily_known=False
+        self.catalog=[];self.checked=0;self.preferred=None;self.cooldown={};self.route_local=threading.local();self.quota_state={'reset':0,'known':False}
+    @property
+    def daily_reset(self):return self.quota_state['reset']
+    @daily_reset.setter
+    def daily_reset(self,value):self.quota_state['reset']=value
+    @property
+    def daily_known(self):return self.quota_state['known']
+    @daily_known.setter
+    def daily_known(self,value):self.quota_state['known']=value
     @contextmanager
     def observe_routes(self,callback):
         previous=getattr(self.route_local,'callback',None);self.route_local.callback=callback
@@ -125,7 +133,7 @@ class Router:
         while not self.slots.acquire(timeout=.1):
             if cancel.is_set():raise Cancelled('Trabajo detenido.')
         try:
-            for name in candidates[:4]:
+            for name in candidates[:16]:
                 if cancel.is_set():raise Cancelled('Trabajo detenido.')
                 # Los precios se verifican antes de cada envío, también en los reintentos.
                 if name not in self.models():continue
@@ -155,6 +163,7 @@ class Router:
                         try:self.account_limit(json.loads(error.read(12000)))
                         except (ValueError,OSError):pass
                     if error.code in (401,402):raise Unavailable('La conexión o cuota de la cuenta no permite continuar. Revisa Ajustes; N no habilitará rutas de pago.') from None
+                    self.wait_notice('La ruta '+name+' no está disponible; probando otro modelo de precio cero.','Cambiando modelo gratuito')
                     with self.lock:self.cooldown[name]=time.monotonic()+60
                 except (OSError,ValueError,KeyError,IndexError,TypeError):
                     with self.lock:self.cooldown[name]=time.monotonic()+30

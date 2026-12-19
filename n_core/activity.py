@@ -12,7 +12,8 @@ def apply_event(job,event):
     if not job or event.get('job_id')!=job['id']:return False
     task=next((t for t in job['tasks'] if t['id']==event.get('task_id')),None)
     if task is None:return False
-    if event['seq']<=task.get('live',{}).get('seq',0):return False
+    seq=event.get('seq');
+    if seq is None or seq<=task.get('live',{}).get('seq',0):return False
     item={k:event[k] for k in ('seq','time','state','detail','model')}
     task['live']=dict(item);task.setdefault('activity',[]).append(item);task['activity']=task['activity'][-LIMIT:]
     return True
