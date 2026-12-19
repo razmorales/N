@@ -164,3 +164,33 @@ class TestVerifiedCompletion(unittest.TestCase):
   self.assertTrue(result[3]);self.assertEqual(len(fake.calls),2)
   checkpoint=fake.calls[1][-1]['content'];self.assertIn('repair_sources',checkpoint);self.assertIn('passed_checks',checkpoint);self.assertIn('def test_bad',checkpoint)
   self.assertEqual([a['result']['exit_code'] for a in result[2] if a['action']=='run'],[1,0,0,0])
+
+ def test_reference_is_scoped_to_own_class_without_executing_it(self):
+  ref='import unittest\nD=2\nclass Own(unittest.TestCase):\n def test_ok(self):self.assertEqual(D,2)\nclass Other(unittest.TestCase):\n def test_other(self):raise RuntimeError("NO INCLUIR")\n'
+  (self.ws.root/'acceptance.py').write_text(ref)
+  req={**self.req,'checks':[['python3','-m','unittest','acceptance.Own']]}
+  runner=ToolAgent(self.router([]),self.ws,self.approve,requirements=req);runner._receipts=[]
+  sources=runner.reference_context(self.cancel);self.assertEqual(len(sources),1);self.assertIn('class Own',sources[0]['content']);self.assertIn('D=2',sources[0]['content']);self.assertNotIn('Other',sources[0]['content']);self.assertEqual(self.approved,[])
+  self.assertTrue(runner._receipts[0]['result']['reference_excerpt'])
+ def test_private_reference_and_own_deliverable_are_not_preloaded(self):
+  (self.ws.root/'test_modulo.py').write_text('class Own: pass\n')
+  for argv in [['python3','-m','unittest','test_modulo.Own'],['python3','-m','unittest','config.Own']]:
+   runner=ToolAgent(self.router([]),self.ws,self.approve,requirements={**self.req,'checks':[argv]});runner._receipts=[];self.assertEqual(runner.reference_context(self.cancel),[])
+
+ def test_checks_only_task_cannot_write_its_reference(self):
+  (self.ws.root/'acceptance.py').write_text('class Own: pass\n')
+  runner=ToolAgent(self.router([]),self.ws,self.approve,requirements={'files':[],'checks':[['python3','-m','unittest','acceptance.Own']]});runner._receipts=[];runner.reference_context(self.cancel)
+  from n_core.tool_agent import TaskBoundary
+  with self.assertRaises(TaskBoundary):runner.execute({'action':'write_file','path':'acceptance.py','content':'x=1','expected_sha256':'last_seen'},self.cancel)
+  self.assertEqual((self.ws.root/'acceptance.py').read_text(),'class Own: pass\n');self.assertEqual(self.approved,[])
+
+ def test_passing_existing_files_do_not_complete_a_maintenance_task_without_model(self):
+  for request in self.writes()['actions']:self.ws.write_file(request['path'],request['content'],'missing',self.approve,self.cancel)
+  fake=self.router([{'action':'read_file','path':'modulo.py'},{'action':'edit_file','path':'modulo.py','old_text':'return a+b','new_text':'return a+b # mejora documentada','expected_sha256':'last_seen'}])
+  result=ToolAgent(fake,self.ws,self.approve,requirements=self.req).run('Reglas','Documentar esta función sin cambiar el resultado',self.cancel)
+  self.assertTrue(result[3]);self.assertEqual(len(fake.calls),2);self.assertIn('mejora documentada',(self.ws.root/'modulo.py').read_text())
+ def test_explicit_baseline_check_does_not_end_task_before_editing(self):
+  for request in self.writes()['actions']:self.ws.write_file(request['path'],request['content'],'missing',self.approve,self.cancel)
+  fake=self.router([{'action':'run','argv':self.req['checks'][0]},{'action':'read_file','path':'modulo.py'},{'action':'edit_file','path':'modulo.py','old_text':'return a+b','new_text':'return a+b # mejora','expected_sha256':'last_seen'}])
+  result=ToolAgent(fake,self.ws,self.approve,requirements=self.req).run('Reglas','Primero comprueba y luego documenta',self.cancel)
+  self.assertTrue(result[3]);self.assertEqual(len(fake.calls),3);self.assertEqual(len([a for a in result[2] if a['action']=='run']),2)

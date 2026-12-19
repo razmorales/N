@@ -20,6 +20,9 @@ class Proposal:
     agent_id:str=""
     agent_name:str="N"
     job_id:str=""
+    project:str=""
+    path:str=""
+    argv:tuple=()
 
 class Workspace:
     def __init__(self,root,state_root):
@@ -33,7 +36,7 @@ class Workspace:
         if self.state_root in self.root.parents and not self.root.is_relative_to(self.state_root/'proyectos'):
             raise ToolError('La instalación y los datos de N no se pueden elegir como proyecto. Usa una copia de código o una carpeta dentro de proyectos.')
         self.fd=os.open(self.root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-        self.lock=threading.RLock();self.closed=False;self.version_cache={}
+        self.lock=threading.RLock();self.closed=False;self.version_cache={};self.references=()
         self.audit_dir=self.state_root/'data/tool_actions'
         if self.audit_dir.is_symlink():raise ToolError('La carpeta de auditoría no es válida.')
         self.audit_dir.mkdir(parents=True,exist_ok=True,mode=0o700);self.audit_dir.chmod(0o700)
@@ -147,13 +150,15 @@ class Workspace:
     def write_file(self,path,content,expected,approve,cancel):
         if not isinstance(content,str) or len(content.encode('utf-8'))>MAX_FILE or '\x00' in content:raise ToolError('El contenido debe ser texto UTF-8 de hasta 128 KB.')
         parts=self.parts(path)
+        normalized='/'.join(parts)
+        if any(normalized==reference or normalized.startswith(reference+'/') for reference in self.references):raise ToolError('Ese archivo es una referencia de solo lectura de este equipo.')
         with self.lock:
             old,digest,mode=self._read(path,missing=True)
         if expected!=digest:raise ToolError('Lee primero el archivo y usa su sha256 actual; para un archivo nuevo usa "missing".')
         diff=''.join(difflib.unified_diff(old.splitlines(True),content.splitlines(True),fromfile=path+' (actual)',tofile=path+' (propuesto)'))
         if old==content:return {'status':'unchanged','path':path}
         ident=uuid.uuid4().hex
-        proposal=Proposal(ident,'write','Escribir '+path,'Proyecto: '+str(self.root)+'\n\n'+diff)
+        proposal=Proposal(ident,'write','Escribir '+path,'Proyecto: '+str(self.root)+'\n\n'+diff,project=str(self.root),path='/'.join(parts))
         self._approval(proposal,approve,cancel)
         with self.lock:
             current,now,_=self._read(path,missing=True)
@@ -201,9 +206,14 @@ class Workspace:
                     if total>8_000_000 or count>500:raise ToolError('Selecciona un proyecto más pequeño: la copia admite 500 archivos y 8 MB de texto.')
                     (dest/name).write_text(text);(dest/name).chmod(mode & 0o777)
         with self.lock:copy_tree((),target,0)
-    def run(self,argv,approve,cancel,timeout=25,watch_paths=()):
+    def run(self,argv,approve,cancel,timeout=25,watch_paths=(),readonly_paths=()):
         if not isinstance(argv,list) or not 1<=len(argv)<=24 or any(not isinstance(x,str) or len(x)>1000 or '\x00' in x for x in argv):raise ToolError('El comando debe ser una lista de argumentos válida.')
         for path in watch_paths:self.parts(path)
+        protected=[]
+        for path in tuple(readonly_paths)+tuple(self.references):
+            parts=self.parts(path)
+            if not parts:raise ToolError('La referencia de solo lectura debe tener una ruta concreta.')
+            protected.append('/'.join(parts))
         allowed={'python3':'/usr/bin/python3'}
         if argv[0] not in allowed or not Path(allowed[argv[0]]).is_file():raise ToolError('Esta versión admite comandos de python3; no admite shell, instaladores ni sudo.')
         if not shutil.which('bwrap') or not shutil.which('prlimit'):raise ToolError('Falta el aislamiento de código de Ubuntu (bubblewrap y prlimit). No se ejecutará sin aislamiento.')
@@ -212,6 +222,7 @@ class Workspace:
         with tempfile.TemporaryDirectory(prefix='n-check-') as tmp:
             snapshot=Path(tmp)/'project';snapshot.mkdir()
             self.snapshot(snapshot,cancel)
+            if any(not (snapshot/path).exists() for path in protected):raise ToolError('Falta una referencia de solo lectura en la copia.')
             manifest=[]
             for file in sorted(snapshot.rglob('*')):
                 if file.is_file():manifest.append(str(file.relative_to(snapshot))+': '+hashlib.sha256(file.read_bytes()).hexdigest())
@@ -220,7 +231,7 @@ class Workspace:
             checked_files={path:hashes.get(path,'missing') for path in watch_paths}
             proposal=Proposal(ident,'run','Ejecutar comprobación',
                 'Proyecto: '+str(self.root)+'\nComando (argumentos exactos):\n'+json.dumps(argv,ensure_ascii=False)+
-                '\n\nSe ejecuta sobre una copia temporal del proyecto, sin red ni claves.\nLos archivos del proyecto original no se modifican.\nTiempo máximo: '+str(timeout)+' s.\nCopia: '+digest+'\n\nArchivos incluidos:\n'+'\n'.join(x.split(': ')[0] for x in manifest))
+                '\n\nSe ejecuta sobre una copia temporal del proyecto, sin red ni claves.\nLos archivos del proyecto original no se modifican.\nTiempo máximo: '+str(timeout)+' s.\nCopia: '+digest+'\n\nArchivos incluidos:\n'+'\n'.join(x.split(': ')[0] for x in manifest),project=str(self.root),argv=tuple(argv))
             self._approval(proposal,approve,cancel)
             command=['/usr/bin/prlimit','--as=805306368','--cpu=15','--fsize=5242880','--nofile=64','--',
                 shutil.which('bwrap'),'--unshare-all','--new-session','--die-with-parent','--clearenv',
@@ -228,6 +239,7 @@ class Workspace:
                 '--proc','/proc','--dev','/dev','--tmpfs','/tmp','--bind',str(snapshot),'/work',
                 '--setenv','HOME','/tmp','--setenv','PATH','/usr/bin:/bin','--chdir','/work']
             if Path('/lib64').exists():command+=['--ro-bind','/lib64','/lib64']
+            for path in protected:command+=['--ro-bind',str(snapshot/path),'/work/'+path]
             actual=[allowed[argv[0]]]+(['-B','-s'] if argv[0]=='python3' else [])+argv[1:]
             command+=['--']+actual
             env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'}

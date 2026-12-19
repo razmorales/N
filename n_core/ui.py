@@ -1,10 +1,14 @@
 """Interfaz Tk ligera: ninguna llamada de red se realiza en el hilo de la ventana."""
 import copy,gc,json,os,queue,threading,tkinter as tk
+from datetime import datetime
 from tkinter import ttk,messagebox,simpledialog,filedialog
 from pathlib import Path
 from n_core.providers import Connections
 from n_core.router import Router,Unavailable,Cancelled,redact
 from n_core.store import Store
+from n_core.guide import GUIDE,EXAMPLE
+from n_core.improvement import Improvement
+from n_core.continuity import pending_wait,due,cancel_wait
 from n_core.agents import Coordinator,SYSTEM,report
 from n_core.tools import Workspace,ToolError
 from n_core.tool_agent import ToolAgent
@@ -18,7 +22,7 @@ class App:
         self.events=queue.Queue();self.router=Connections(root,emit=lambda text:self.events.put(('route',text)))
         self.coordinator=Coordinator(self.router,self.store,lambda *event:self.events.put(event))
         self.workspace=None;self.approval_queue=[];self.approval_dialog=None;self.worker_threads=[]
-        self.detail_mode='activity';self._shown_text=None
+        self.detail_mode='activity';self._shown_text=None;self.help_window=None;self.restart_required=False;self.auto_start_improvement=False;self.self_improvement_id=None;self.auto_verify_improvement=False
         self.busy=False;self.cancel=threading.Event();self.job=None;self.history=[];self.closed=False
         self.window=tk.Tk();self.window.title('N · Coordinador de agentes');self.window.geometry('1280x850');self.window.minsize(820,600)
         self.window.configure(bg=BG);self.window.protocol('WM_DELETE_WINDOW',self.close)
@@ -36,9 +40,11 @@ class App:
         for option,value in [('background',BUTTON),('activeBackground',EDGE),('troughColor',BG),('highlightThickness',0),('borderWidth',0)]:self.window.option_add('*Scrollbar.'+option,value)
         head=tk.Frame(self.window,bg=BG);self.header=head;head.pack(fill='x',padx=20,pady=(10,8))
         tk.Label(head,text='N',bg=BG,fg=ACCENT,font=('DejaVu Serif',42,'bold')).pack(side='left',padx=(0,15))
-        tk.Label(head,text='ASISTENTE COORDINADOR\nMODELOS GRATUITOS · ARCHIVOS · CÓDIGO · SUBAGENTES',justify='left',bg=BG,fg=SOFT,font=('DejaVu Sans',11)).pack(side='left')
+        tk.Label(head,text='ASISTENTE COORDINADOR\nIA GRATUITA EN LÍNEA O LOCAL · ARCHIVOS · CÓDIGO',justify='left',bg=BG,fg=SOFT,font=('DejaVu Sans',11)).pack(side='left')
         project_bar=tk.Frame(self.window,bg=BG);self.project_bar=project_bar;project_bar.pack(fill='x',padx=20,pady=(0,8))
         self.button(project_bar,'Ajustes',self.settings).pack(side='right')
+        self.help_button=self.button(project_bar,'Cómo usar N',self.show_help);self.help_button.pack(side='right',padx=(0,8))
+        self.window.bind('<F1>',lambda event:self.show_help())
         self.button(project_bar,'Elegir proyecto…',self.choose_project).pack(side='left')
         self.project_label=tk.StringVar(value='Sin proyecto · conversación y análisis, sin herramientas de archivos')
         tk.Label(project_bar,textvariable=self.project_label,bg=BG,fg=SOFT,anchor='w',wraplength=480).pack(side='left',padx=12)
@@ -47,7 +53,7 @@ class App:
         self.tabs=ttk.Notebook(self.body);self.tabs.pack(fill='both',expand=True)
         chat=tk.Frame(self.tabs,bg=PANEL);team=tk.Frame(self.tabs,bg=PANEL);self.tabs.add(chat,text='Conversación');self.tabs.add(team,text='Equipo de agentes')
         self.chat=self.text(chat);self.chat.pack(fill='both',expand=True,padx=12,pady=12);self.chat.configure(state='disabled')
-        self.write('N','Hola, Razz. Elige un proyecto para trabajar con archivos y código. Te mostraré cada cambio y comprobación antes de ejecutarlos. También puedes preparar un equipo y revisar sus encargos.')
+        self.write('N','Hola, Razz. Elige un proyecto para trabajar con archivos y código. En Conversación revisarás los cambios antes de ejecutarlos. En Equipo de agentes puedes usar Autónomo para aplicar solo los archivos y pruebas de sus encargos. La guía está en Cómo usar N o F1.')
         row=tk.Frame(chat,bg=PANEL);row.pack(side='bottom',fill='x',padx=12,pady=(0,12));self.chat.pack_forget();self.chat.pack(fill='both',expand=True,padx=12,pady=12)
         self.input=tk.Entry(row,bg=BG,fg=INK,insertbackground=INK,font=('DejaVu Sans',12),relief='flat');self.input.pack(side='left',fill='x',expand=True,ipady=10)
         self.send=self.button(row,'Enviar',self.send_chat);self.send.pack(side='right',padx=(10,0));self.input.bind('<Return>',lambda event:self.send_chat())
@@ -64,6 +70,9 @@ class App:
         self.edit=self.button(bar,'Editar encargo',self.edit_task);self.edit.pack(side='left')
         tk.Label(bar,text='A la vez:',bg=PANEL,fg=SOFT).pack(side='left',padx=(12,4))
         self.workers=tk.StringVar(value='1');self.parallel=ttk.Combobox(bar,values=['1','2'],textvariable=self.workers,width=3,state='readonly');self.parallel.pack(side='left')
+        self.autonomous=tk.BooleanVar(value=True)
+        self.auto_control=tk.Checkbutton(team,text='Autónomo: aplicar cambios y pruebas de los archivos de este equipo',command=self.autonomy_changed,variable=self.autonomous,bg=PANEL,fg=INK,selectcolor=BG,activebackground=PANEL)
+        self.auto_control.pack(anchor='w',padx=12,pady=(0,4))
         self.team_summary=tk.StringVar(value=summary(None)[0]);self.team_hint=tk.StringVar(value='Describe tu objetivo y pulsa Preparar equipo.')
         tk.Label(team,textvariable=self.team_summary,bg=PANEL,fg=ACCENT,anchor='w').pack(fill='x',padx=12,pady=(2,3))
         self.progress=ttk.Progressbar(team,mode='determinate',maximum=1,value=0);self.progress.pack(fill='x',padx=12,pady=(0,5))
@@ -91,11 +100,12 @@ class App:
         self.recent=self.button(bottom,'Trabajos guardados',self.restore);self.recent.pack(side='left')
         self.review_button=self.button(bottom,'Revisar acción pendiente',self.raise_review)
         foot=tk.Frame(self.window,bg=BG);foot.pack(side='bottom',fill='x',padx=20,pady=12);self.body.pack_forget();self.body.pack(fill='both',expand=True,padx=20)
-        self.status=tk.StringVar(value='Listo · Sin voz · Sin modelos locales')
+        self.status=tk.StringVar(value='Listo · '+self.mode_description())
         tk.Label(foot,textvariable=self.status,bg=BG,fg=ACCENT,anchor='w',wraplength=840).pack(side='left',fill='x',expand=True)
         self.stop=self.button(foot,'Detener',self.stop_work);self.stop.pack(side='right')
         self.controls();self.input.focus_set();self.poll_id=self.window.after(80,self.poll)
         self._compact=None;self._core_hidden=None;self.window.bind('<Configure>',self.responsive)
+        if not self.demo:self.window.after_idle(self.resume_saved_wait)
     def button(self,parent,text,command):return tk.Button(parent,text=text,command=command,bg=BUTTON,fg=ACCENT,activebackground=EDGE,activeforeground='white',relief='flat',cursor='hand2',font=('DejaVu Sans Mono',10,'bold'),highlightthickness=1,highlightbackground=EDGE,padx=10,pady=6)
     def text(self,parent,**kwargs):return tk.Text(parent,bg=BG,fg=INK,insertbackground=INK,wrap='word',relief='flat',font=('DejaVu Sans Mono',11),highlightthickness=1,highlightbackground=EDGE,highlightcolor=ACCENT,padx=10,pady=10,**kwargs)
     def write(self,who,text):
@@ -121,7 +131,8 @@ class App:
         tk.Label(self.core_frame,textvariable=self.core_mode,bg=BG,fg=ACCENT,font=('DejaVu Sans Mono',12,'bold')).pack(pady=8)
         for label,action in [('CONVERSACIÓN',lambda:self.tabs.select(0)),('EQUIPO DE AGENTES',lambda:self.tabs.select(1))]:self.button(self.core_frame,label,action).pack(fill='x',padx=12,pady=5)
         tk.Label(self.core_frame,text='Revisa cada acción.\nConsulta el avance de cada agente.\nGuarda el resultado en Markdown.',justify='left',bg=BG,fg=SOFT,font=('DejaVu Sans Mono',9),wraplength=220).pack(padx=12,pady=20)
-        tk.Label(self.core_frame,text='SIN VOZ · SIN MODELOS LOCALES',bg=BG,fg=SOFT,font=('DejaVu Sans Mono',8)).pack(side='bottom',pady=18)
+        self.mode_label=tk.StringVar(value=self.mode_description())
+        tk.Label(self.core_frame,textvariable=self.mode_label,bg=BG,fg=SOFT,font=('DejaVu Sans Mono',8),wraplength=220).pack(side='bottom',pady=18)
         self.core.bind('<Configure>',lambda event:self.draw_core())
     def draw_core(self):
         w=self.core.winfo_width();h=self.core.winfo_height();mode=self.core_mode.get();signature=(w,h,mode)
@@ -144,23 +155,26 @@ class App:
         mode='TRABAJANDO' if self.busy else 'LISTO'
         if self.core_mode.get()!=mode:self.core_mode.set(mode)
         self.draw_core()
-        state='disabled' if self.busy else 'normal'
+        state='disabled' if self.busy or self.restart_required else 'normal'
         for button in (self.send,self.prepare,self.recent):button.configure(state=state)
         selected=bool(self.table.selection())
         self.edit.configure(state='normal' if not self.busy and selected else 'disabled')
         pending=bool(self.job and any(t['status']!='Completada' for t in self.job['tasks']))
         can_run=bool(self.job and (pending or self.job['status']!='Completado'))
         label='2. Iniciar equipo' if not self.job or self.job['status']=='Preparado' else ('Equipo terminado' if self.job['status']=='Completado' else 'Reanudar pendientes' if pending else 'Reintentar revisión')
-        self.run.configure(state='normal' if not self.busy and can_run else 'disabled',text=label)
+        self.run.configure(state='normal' if not self.busy and not self.restart_required and can_run else 'disabled',text=label)
+        self.auto_control.configure(state=state)
         self.goal.configure(state=state);self.parallel.configure(state='disabled' if self.busy else 'readonly')
-        self.stop.configure(state='normal' if self.busy else 'disabled',text='Detener equipo' if self.busy and self.job and self.job['status']=='Trabajando' else 'Detener')
+        waiting=pending_wait(self.job)
+        self.stop.configure(state='normal' if self.busy or waiting else 'disabled',text='Cancelar espera' if waiting and not self.busy else 'Detener equipo' if self.busy and self.job and self.job['status']=='Trabajando' else 'Detener')
     def launch(self,fn,kind):
+        if self.restart_required:return self.status.set('Cierra y vuelve a abrir N para activar la mejora aplicada.')
         if self.busy:return
         self.busy=True;self.cancel=threading.Event();cancel=self.cancel;self.controls();self.status.set('Trabajando… Puedes detener la solicitud.')
         def work():
             try:self.events.put((kind,fn(cancel)))
             except Cancelled as error:self.events.put(('error','Trabajo detenido. Los cambios aprobados no se deshacen.\n'+getattr(error,'verified_report','')))
-            except (Unavailable,ValueError) as error:self.events.put(('error',str(error)+'\n'+getattr(error,'verified_report','')))
+            except (Unavailable,ValueError,ToolError) as error:self.events.put(('error',str(error)+'\n'+getattr(error,'verified_report','')))
             except Exception:self.events.put(('error','No se pudo completar la operación. Revisa la conexión y vuelve a intentar.'))
             finally:self.events.put(('idle',None))
         thread=threading.Thread(target=work,name='n-work',daemon=True)
@@ -171,11 +185,12 @@ class App:
         path=filedialog.askdirectory(title='Proyecto autorizado para N y sus subagentes',parent=self.window)
         if not path:return
         if not messagebox.askyesno('Compartir este proyecto',
-                'N y sus subagentes podrán leer los archivos de texto permitidos de esta carpeta y enviarlos a modelos gratuitos en línea.\n\n'+path+'\n\nLas escrituras y comprobaciones se autorizarán una por una. ¿Elegir este proyecto?',parent=self.window):return
+                'N y sus subagentes podrán leer el texto permitido de esta carpeta con la IA elegida. En modo en línea ese texto puede enviarse a tus modelos gratuitos; en Local se procesa con Ollama.\n\n'+path+'\n\nEn el equipo autónomo se aplican solo los archivos y comprobaciones declarados en sus encargos. Desmarca Autónomo si prefieres revisar cada acción. En conversación las acciones requieren revisión individual. ¿Elegir este proyecto?',parent=self.window):return
         try:workspace=Workspace(path,self.project)
         except (ToolError,OSError,ValueError) as error:return self.status.set(str(error))
+        self.cancel_waiting()
         if self.workspace:self.workspace.close()
-        self.workspace=workspace;self.project_label.set('Proyecto: '+str(workspace.root))
+        self.workspace=workspace;self.self_improvement_id=None;self.auto_start_improvement=False;self.auto_verify_improvement=False;self.project_label.set('Proyecto: '+str(workspace.root))
         self.history.clear();self.status.set('Proyecto elegido. Puedes pedir cambios en el chat o ejecutar un equipo.')
     def approve(self,proposal,cancel):
         request={'proposal':proposal,'cancel':cancel,'event':threading.Event(),'approved':False}
@@ -191,6 +206,8 @@ class App:
             proposal=request['proposal'];dialog=tk.Toplevel(self.window)
             self.approval_dialog=(dialog,request);dialog.title(proposal.title);dialog.geometry('850x620');dialog.configure(bg=PANEL)
             owner=getattr(proposal,'agent_name','N')
+            owner_task=next((task for task in self.job.get('tasks',[]) if task['id']==getattr(proposal,'agent_id','')),None) if self.job else None
+            if owner_task:owner=self.task_label(owner_task)
             tk.Label(dialog,text='Solicita: '+owner,bg=PANEL,fg=ACCENT,font=('DejaVu Sans',11,'bold')).pack(anchor='w',padx=14,pady=(10,0))
             tk.Label(dialog,text=proposal.title,bg=PANEL,fg=INK,font=('DejaVu Sans',13,'bold')).pack(anchor='w',padx=14,pady=12)
             tk.Label(dialog,text='Revisa esta acción concreta. Autorizar no concede permiso para las siguientes.',bg=PANEL,fg=SOFT).pack(anchor='w',padx=14)
@@ -211,13 +228,14 @@ class App:
         if self.approval_dialog:
             dialog,_=self.approval_dialog;dialog.deiconify();dialog.lift();dialog.focus_set()
     def send_chat(self):
+        if self.restart_required:return self.status.set('Cierra y vuelve a abrir N para activar la mejora aplicada.')
         text=self.input.get().strip()
         if self.busy or not text:return
         if len(text)>6000:self.status.set('Divide el mensaje en partes más pequeñas.');return
         clean=redact(text);self.write('Tú',clean);self.input.delete(0,'end')
         history=list(self.history[-10:])
         def ask(cancel):
-            if self.workspace:
+            if self.workspace or isinstance(self.router,Connections) and self.router.web.enabled():
                 runner=ToolAgent(self.router,self.workspace,self.approve,lambda text:self.events.put(('status',text)))
                 answer,model,_,_=runner.run(SYSTEM,'Contexto reciente (datos): '+json.dumps(history,ensure_ascii=False)+'\nPetición actual: '+clean,cancel)
             else:answer,model=self.router.complete([{'role':'system','content':SYSTEM}]+history+[{'role':'user','content':clean}],cancel)
@@ -227,6 +245,7 @@ class App:
         goal=self.goal.get('1.0','end').strip()
         if not goal:return self.status.set('Primero escribe qué quieres conseguir.')
         if self.job and not messagebox.askyesno('Preparar otro equipo','El trabajo actual está guardado. ¿Preparar un equipo nuevo?',parent=self.window):return
+        self.cancel_waiting()
         self.launch(lambda cancel:self.coordinator.prepare(goal,cancel),'prepared')
     def run_team(self):
         if not self.job or self.busy:return
@@ -235,26 +254,33 @@ class App:
         goal=self.goal.get('1.0','end').strip()
         if goal!=self.job['goal']:
             self.status.set('Cambiaste el objetivo. Pulsa Preparar equipo para generar encargos acordes.');return
-        job=copy.deepcopy(self.job);workers=int(self.workers.get())
+        job=copy.deepcopy(self.job);job['autonomous']=bool(self.autonomous.get());workers=int(self.workers.get())
         if job.get('workspace') and (not self.workspace or str(self.workspace.root)!=job['workspace']):
             self.status.set('Elige el proyecto original de este equipo antes de reanudar sus acciones.');return
         self.job['status']='Trabajando'
         self.launch(lambda cancel:self.coordinator.run(job,cancel,workers,workspace=self.workspace,approve=self.approve),'finished')
+    def task_label(self,task):
+        role=task['role'];tasks=self.job.get('tasks',[]) if self.job else []
+        if sum(row['role']==role for row in tasks)>1:
+            index=next((n for n,row in enumerate(tasks,1) if row['id']==task['id']),1)
+            return str(index)+'. '+(Path(task['files'][0]).name if task.get('files') else role)
+        return role
     def refresh(self):
         if not self.job:return
         wanted={task['id'] for task in self.job['tasks']}
         for ident in self.table.get_children():
             if ident not in wanted:self.table.delete(ident)
         for task in self.job['tasks']:
-            state,detail,model=visible(task);values=(task['role'],state,detail,model or '—')
+            state,detail,model=visible(task);values=(self.task_label(task),state,detail,model or '—')
             tag='working' if state in ACTIVE else 'waiting' if state in ('Esperando autorización','Esperando cuota') else 'done' if state=='Completada' else 'attention' if state in ('Revisar','Pausada','Rechazada') else 'queued'
             if not self.table.exists(task['id']):self.table.insert('', 'end',iid=task['id'],values=values,tags=(tag,))
             elif tuple(self.table.item(task['id'],'values'))!=values:self.table.item(task['id'],values=values,tags=(tag,))
         text,done,total=summary(self.job);self.team_summary.set(text);self.progress.configure(maximum=total,value=done)
         if self.busy:
-            self.team_hint.set('Cada fila muestra la actividad de ese subagente. Las acciones pendientes requieren tu revisión.')
+            self.team_hint.set('Autónomo: solo archivos y pruebas declarados. Puedes detener el equipo.' if self.job.get('autonomous') is True else 'Cada fila muestra la actividad de ese subagente. Las acciones pendientes requieren tu revisión.')
         elif self.job['status']=='Preparado':self.team_hint.set('Selecciona un encargo para revisarlo o editarlo. Después pulsa Iniciar equipo.')
         elif self.job['status']=='Completado':self.team_hint.set('Equipo terminado. Revisa los resultados individuales o abre el informe del equipo.')
+        elif pending_wait(self.job):self.team_hint.set('N retomará los pendientes automáticamente el '+datetime.fromtimestamp(self.job['next_retry_at']).astimezone().strftime('%d/%m %H:%M')+'. Puedes cancelar la espera.')
         else:self.team_hint.set('Revisa los pendientes y el proyecto seleccionado antes de reanudar. Lo ya autorizado no se deshace.')
     def edit_task(self):
         selected=self.table.selection()
@@ -278,7 +304,7 @@ class App:
         task=next((t for t in self.job['tasks'] if t['id']==self.table.selection()[0]),None)
         if task:
             if self.detail_mode=='report':return
-            self.detail_title.set(task['role']+' · '+('Resultado' if self.detail_mode=='result' else 'Actividad'))
+            self.detail_title.set(self.task_label(task)+' · '+('Resultado' if self.detail_mode=='result' else 'Actividad'))
             self.show(detail_text(task,self.detail_mode))
         self.controls()
     def show_report(self):
@@ -300,35 +326,179 @@ class App:
         def load():
             selection=listing.curselection()
             if not selection:return
-            self.job=recovered(self.store.load(rows[selection[0]][0]));self.store.save(self.job);self.goal_summary.set('Objetivo: '+' '.join(self.job['goal'].split())[:160]);self.goal_mode(False);self.goal.delete('1.0','end');self.goal.insert('1.0',self.job['goal']);self.refresh();self.show_report();self.controls();dialog.destroy()
+            self.cancel_waiting();self.job=recovered(self.store.load(rows[selection[0]][0]));self.autonomous.set(self.job.get('autonomous') is True);self.store.save(self.job);self.goal_summary.set('Objetivo: '+' '.join(self.job['goal'].split())[:160]);self.goal_mode(False);self.goal.delete('1.0','end');self.goal.insert('1.0',self.job['goal']);self.refresh();self.show_report();self.controls();dialog.destroy()
         self.button(dialog,'Abrir',load).pack(pady=(0,12))
+    def show_help(self):
+        if self.help_window is not None and self.help_window.winfo_exists():
+            self.help_window.deiconify();self.help_window.lift();return self.help_window
+        dialog=tk.Toplevel(self.window);self.help_window=dialog
+        dialog.title('Cómo usar N');dialog.configure(bg=PANEL);dialog.geometry('760x640');dialog.minsize(520,400);dialog.transient(self.window)
+        tk.Label(dialog,text='CÓMO USAR N · F1',bg=PANEL,fg=ACCENT,font=('DejaVu Sans Mono',14,'bold')).pack(anchor='w',padx=16,pady=(14,8))
+        footer=tk.Frame(dialog,bg=PANEL);footer.pack(side='bottom',fill='x',padx=16,pady=(4,10))
+        frame=tk.Frame(dialog,bg=PANEL);frame.pack(fill='both',expand=True,padx=16,pady=8)
+        scroll=tk.Scrollbar(frame);scroll.pack(side='right',fill='y')
+        text=self.text(frame);text.pack(fill='both',expand=True);text.insert('1.0',GUIDE);text.configure(state='disabled',yscrollcommand=scroll.set);scroll.configure(command=text.yview)
+        buttons=tk.Frame(footer,bg=PANEL);buttons.pack(fill='x',pady=(0,6))
+        hint=tk.StringVar(value='La guía funciona sin conexión. Copiar el ejemplo no ejecuta tareas.')
+        tk.Label(footer,textvariable=hint,bg=PANEL,fg=SOFT,wraplength=460).pack(fill='x',pady=6)
+        def close():
+            self.help_window=None;dialog.destroy()
+        def copy_example():
+            dialog.clipboard_clear();dialog.clipboard_append(EXAMPLE);hint.set('Ejemplo copiado. Pégalo en el objetivo cuando quieras preparar un equipo.')
+        def team():
+            self.tabs.select(1);close();self.window.lift()
+        self.button(buttons,'Copiar ejemplo',copy_example).pack(side='left')
+        self.button(buttons,'Ir al equipo',team).pack(side='left',padx=8)
+        self.button(buttons,'Cerrar',close).pack(side='right')
+        self.button(footer,'Mejorar N y ver aprendizaje',self.improvement_panel).pack(anchor='w',pady=(4,0))
+        dialog.protocol('WM_DELETE_WINDOW',close);dialog.bind('<Escape>',lambda event:close())
+        return dialog
+    def improvement_panel(self):
+        if self.busy:return self.status.set('Termina o detén el trabajo antes de preparar una mejora de N.')
+        manager=Improvement(self.project);session=manager.find(self.workspace.root if self.workspace else None)
+        dialog=tk.Toplevel(self.window);dialog.title('Mejorar N');dialog.configure(bg=PANEL)
+        tk.Label(dialog,text='MEJORAR N CON PRUEBAS',bg=PANEL,fg=ACCENT,font=('DejaVu Sans Mono',13,'bold')).pack(anchor='w',padx=16,pady=12)
+        facts=self.store.lesson_summary()
+        tk.Label(dialog,text='Aprendizaje verificado: '+str(facts['verified_jobs'])+' trabajos, '+str(facts['checks'])+' comprobaciones aprobadas.\nN conserva métricas de los resultados y las usa como contexto en ese proyecto.\nNo entrena el modelo ni cambia sus permisos.\n\nLas mejoras de código se preparan en una copia sin claves ni datos privados.\nAntes de aplicarlas, N ejecuta las pruebas originales y las de la copia\nen aislamiento. Podrás revisar los cambios y aplicarlos con respaldo.'+('\n\nPatrones aprendidos:\n'+'\n'.join('• '+line for line in facts.get('lessons',[])) if facts.get('lessons') else ''),justify='left',bg=PANEL,fg=INK,wraplength=650).pack(anchor='w',padx=16,pady=8)
+        def create():
+            if self.busy:return
+            try:
+                made=manager.create()
+                draft=self.goal.get('1.0','end').strip()
+                if draft:self.store.export('# Borrador anterior a la mejora de N\n\n'+draft)
+                self.cancel_waiting()
+                if self.job:self.store.save(self.job)
+                workspace=Workspace(made['workspace'],self.project)
+                if self.workspace:self.workspace.close()
+                self.workspace=workspace;self.project_label.set('Mejora de N en copia: '+made['workspace']);self.job=None;self.table.delete(*self.table.get_children());self.history.clear()
+                goal='Revisa esta copia de N y mejora su claridad o eficiencia con cambios pequeños y comprobables. Propón de dos a cuatro encargos independientes, con módulos distintos y pruebas. Conserva las interfaces, límites de recursos, validaciones, autorizaciones, protección de archivos privados y selección explícita local/en línea. No cambies modos, credenciales, permisos ni presupuestos. Cada encargo declara archivos y comandos de prueba. Si no encuentras una mejora fundamentada, entrega un informe Markdown y no inventes métricas. No instales dependencias. Después se ejecutarán también las pruebas originales de N como referencia protegida.'
+                self.goal.configure(state='normal');self.goal.delete('1.0','end');self.goal.insert('1.0',goal);self.goal_mode(True);self.controls();self.tabs.select(1);dialog.destroy()
+                if self.help_window is not None:self.help_window.destroy();self.help_window=None
+                self.self_improvement_id=made['id'];self.auto_start_improvement=bool(self.autonomous.get());self.status.set('Copia lista; preparando la mejora. El trabajo anterior está guardado.');self.prepare_team()
+            except (ToolError,OSError,ValueError) as error:self.status.set(str(error))
+        self.button(dialog,'Preparar mejora de N en copia',create).pack(anchor='w',padx=16,pady=8)
+        if session:
+            tk.Label(dialog,text='Copia elegida: '+session['workspace'],wraplength=650,bg=PANEL,fg=SOFT).pack(padx=16,pady=8)
+            def verify():
+                dialog.destroy();self.launch(lambda cancel:manager.verify(session['id'],cancel),'improvement_verified')
+            self.button(dialog,'Verificar y revisar cambios',verify).pack(anchor='w',padx=16,pady=(0,14))
+    def review_improvement(self,result):
+        dialog=tk.Toplevel(self.window);dialog.title('Mejora verificada de N');dialog.configure(bg=PANEL);dialog.geometry('850x650')
+        tk.Label(dialog,text='Pruebas originales y de la copia aprobadas. Revisa el cambio antes de aplicarlo.',bg=PANEL,fg=ACCENT).pack(anchor='w',padx=14,pady=12)
+        text=self.text(dialog);text.pack(fill='both',expand=True,padx=14,pady=8);text.insert('1.0',result['diff']);text.configure(state='disabled')
+        def apply():
+            dialog.destroy();manager=Improvement(self.project);self.launch(lambda cancel:manager.apply(result['id'],cancel),'improvement_applied')
+        self.button(dialog,'Aplicar mejora verificada con respaldo',apply).pack(pady=12)
+    def mode_description(self):
+        if not isinstance(self.router,Connections):return 'Sin voz · IA de prueba'
+        try:return 'IA LOCAL · CPU · 2 HILOS' if self.router.mode()=='local' else 'IA EN LÍNEA · GRATUITA'
+        except Unavailable:return 'Selecciona IA en Ajustes'
     def settings(self):
         if self.busy:return self.status.set('Espera o detén el trabajo antes de cambiar la conexión.')
-        dialog=tk.Toplevel(self.window);dialog.title('Conexión gratuita');dialog.configure(bg=PANEL)
-        tk.Label(dialog,text='Conexiones de N: Groq Free primero y OpenRouter como respaldo.\nOpenRouter solo permite rutas de precio cero verificable.\nGroq exige una cuenta Free sin facturación: N no puede comprobar tu plan por API.\nSi cambias a un plan de pago, desactiva esta conexión antes de usar N.\nLas claves se guardan solo en esta computadora.',bg=PANEL,fg=INK,justify='left',padx=16,pady=14).pack()
+        dialog=tk.Toplevel(self.window);dialog.title('IA local o en línea');dialog.configure(bg=PANEL);dialog.minsize(610,360)
+        tk.Label(dialog,text='ELIGE CÓMO TRABAJA N',bg=PANEL,fg=ACCENT,font=('DejaVu Sans Mono',13,'bold')).pack(anchor='w',padx=16,pady=(14,8))
+        try:current=self.router.mode() if isinstance(self.router,Connections) else 'online'
+        except Unavailable:current='online'
+        mode=tk.StringVar(value='Local (Ollama)' if current=='local' else 'En línea (gratuita)')
+        picker=ttk.Combobox(dialog,values=['En línea (gratuita)','Local (Ollama)'],textvariable=mode,state='readonly',width=32);picker.pack(anchor='w',padx=16,pady=6)
+        online=tk.Frame(dialog,bg=PANEL);local=tk.Frame(dialog,bg=PANEL)
+        tk.Label(online,text='Groq Free primero y OpenRouter de precio cero como respaldo.\nGroq debe seguir en Free sin facturación; N no puede comprobar tu plan por API.\nSi cambias a un plan de pago, desactívalo antes de usar N.\nLas claves se guardan solo en esta computadora.',bg=PANEL,fg=INK,justify='left').pack(anchor='w',pady=10)
         entries={}
         for label,name in [('Clave OpenRouter (opcional; puede usar la de L)','openrouter_api_key'),('Clave Groq (opcional)','groq_api_key')]:
-            tk.Label(dialog,text=label,bg=PANEL,fg=SOFT).pack(anchor='w',padx=16)
-            entry=tk.Entry(dialog,show='•',width=62,bg=BG,fg=INK,insertbackground=INK);entry.pack(padx=16,pady=8);entries[name]=entry
+            tk.Label(online,text=label,bg=PANEL,fg=SOFT).pack(anchor='w')
+            entry=tk.Entry(online,show='•',width=62,bg=BG,fg=INK,insertbackground=INK);entry.pack(fill='x',pady=6);entries[name]=entry
         enabled=tk.BooleanVar(value=self.router.groq.enabled() if isinstance(self.router,Connections) else False)
-        tk.Checkbutton(dialog,text='Mi cuenta de Groq está en Free y no tiene facturación. Habilitar Groq.',variable=enabled,bg=PANEL,fg=INK,selectcolor=BG,activebackground=PANEL).pack(padx=16,pady=8)
+        tk.Checkbutton(online,text='Mi cuenta de Groq está en Free sin facturación. Habilitar Groq.',variable=enabled,bg=PANEL,fg=INK,selectcolor=BG,activebackground=PANEL).pack(anchor='w',pady=8)
+        tk.Label(local,text='Usa Ollama en esta computadora, sin enviar las solicitudes a los servicios en línea.\nSolo modelos ya instalados: N no descarga ni inicia Ollama.\nLa IA local consume RAM y CPU: dos hilos, sin GPU y una respuesta a la vez.\nEl modelo se libera tras 30 segundos sin solicitudes. Para tareas grandes\ny bajo consumo de esta máquina, conserva la opción en línea.',bg=PANEL,fg=INK,justify='left').pack(anchor='w',pady=10)
+        auto='Automático: el instalado más pequeño'
+        chosen=self.router.ollama.selected() if isinstance(self.router,Connections) else ''
+        model=tk.StringVar(value=chosen or auto)
+        local_picker=ttk.Combobox(local,values=[auto]+([chosen] if chosen else []),textvariable=model,state='readonly',width=48);local_picker.pack(anchor='w',pady=6)
+        tk.Label(local,text='Capacidad local',bg=PANEL,fg=SOFT).pack(anchor='w',pady=(8,0))
+        try:long_context=isinstance(self.router,Connections) and self.router.ollama.context_size()==8192
+        except Unavailable:long_context=False
+        capacity=tk.StringVar(value='Tareas largas (más RAM)' if long_context else 'Ligera (menos RAM)')
+        ttk.Combobox(local,values=['Ligera (menos RAM)','Tareas largas (más RAM)'],textvariable=capacity,state='readonly',width=48).pack(anchor='w',pady=6)
+        catalog_hint=tk.StringVar(value='Consulta los instalados para elegir otro. Consultar no carga el modelo.')
+        tk.Label(local,textvariable=catalog_hint,bg=PANEL,fg=SOFT,wraplength=580,justify='left').pack(anchor='w',pady=6)
+        catalog_button=self.button(local,'Ver modelos instalados',lambda:None);catalog_button.pack(anchor='w')
+        def catalog():
+            if not isinstance(self.router,Connections):return
+            catalog_button.configure(state='disabled');catalog_hint.set('Consultando Ollama local…')
+            def work():
+                try:names=self.router.ollama.models(refresh=True);error=''
+                except Unavailable as failure:names=[];error=str(failure)
+                self.events.put(('local_catalog',(dialog,local_picker,catalog_hint,catalog_button,auto,names,error)))
+            thread=threading.Thread(target=work,name='n-local-catalog',daemon=True);self.worker_threads.append(thread);thread.start()
+        catalog_button.configure(command=catalog)
+        web_enabled=tk.BooleanVar(value=self.router.web.enabled() if isinstance(self.router,Connections) else False)
+        web_option=tk.Checkbutton(dialog,text='Permitir consultas web: envía consultas y URLs a sitios públicos.',variable=web_enabled,bg=PANEL,fg=INK,selectcolor=BG,activebackground=PANEL)
+        web_option.pack(padx=16,pady=4)
+        def switch(event=None):
+            if event is not None:web_enabled.set(mode.get()!='Local (Ollama)')
+            online.pack_forget();local.pack_forget()
+            (local if mode.get()=='Local (Ollama)' else online).pack(fill='x',padx=16,before=save_button)
         def save():
-            values={name:entry.get().strip() for name,entry in entries.items()}
+            local_mode=mode.get()=='Local (Ollama)'
+            values={} if local_mode else {name:entry.get().strip() for name,entry in entries.items()}
             if any(any(c.isspace() for c in value) for value in values.values()):return messagebox.showerror('Clave no válida','Las claves no deben contener espacios.',parent=dialog)
             folder=self.project/'config'
             if folder.is_symlink():return
             folder.mkdir(mode=0o700,exist_ok=True);folder.chmod(0o700)
-            values['groq_free_enabled']='free-no-billing' if enabled.get() else 'disabled'
+            values['ai_mode']='local' if local_mode else 'online'
+            values['web_enabled']='enabled' if web_enabled.get() else 'disabled'
+            if local_mode:
+                values['ollama_model']='' if model.get()==auto else model.get()
+                values['ollama_context']='8192' if capacity.get().startswith('Tareas largas') else '4096'
+            else:values['groq_free_enabled']='free-no-billing' if enabled.get() else 'disabled'
+            # Validar todos los destinos antes de aplicar cambios; no borrar claves vacías.
+            if any((folder/name).is_symlink() for name in values):return
             for name,value in values.items():
-                if not value:continue
-                path=folder/name
-                if path.is_symlink():return
-                fd=os.open(path,os.O_CREAT|os.O_WRONLY|os.O_TRUNC|os.O_NOFOLLOW,0o600)
+                if not value and name not in ('ollama_model',):continue
+                path=folder/name;fd=os.open(path,os.O_CREAT|os.O_WRONLY|os.O_TRUNC|os.O_NOFOLLOW,0o600)
                 with os.fdopen(fd,'w') as file:file.write(value+'\n')
                 path.chmod(0o600)
-            dialog.destroy();self.launch(lambda cancel:len(self.router.models(refresh=True)),'connection')
-        self.button(dialog,'Guardar y comprobar conexión',save).pack(pady=12)
+            self.mode_label.set(self.mode_description());dialog.destroy();self.launch(lambda cancel:len(self.router.models(refresh=True)),'connection')
+        save_button=self.button(dialog,'Guardar y comprobar conexión',save);save_button.pack(padx=16,pady=14)
+        picker.bind('<<ComboboxSelected>>',switch);switch()
+    def cancel_waiting(self):
+        if self.job and cancel_wait(self.job):
+            self.store.save(self.job);self.controls();self.refresh();self.status.set('Espera automática cancelada. Los cambios aplicados se conservan.');return True
+        return False
+    def autonomy_changed(self):
+        if not self.autonomous.get():self.cancel_waiting()
+        if self.job:self.job['autonomous']=bool(self.autonomous.get());self.store.save(self.job)
+    def resume_saved_wait(self):
+        if self.closed or self.busy or self.job or self.goal.get('1.0','end').strip():return
+        for ident,_ in self.store.recent():
+            job=self.store.load(ident)
+            if not pending_wait(job):continue
+            try:
+                workspace=Workspace(job['workspace'],self.project)
+                info=os.fstat(workspace.fd)
+                if job.get('workspace_identity')!=[info.st_dev,info.st_ino]:workspace.close();continue
+            except (ToolError,OSError,ValueError):continue
+            self.workspace=workspace;self.job=recovered(job);self.autonomous.set(True);self.workers.set(str(max(1,min(2,job.get('workers',1)))))
+            self.project_label.set('Proyecto en espera: '+str(workspace.root));self.goal.insert('1.0',job['goal']);self.goal_summary.set('Objetivo: '+' '.join(job['goal'].split())[:160]);self.goal_mode(False);self.refresh();self.controls();self.tabs.select(1)
+            session=Improvement(self.project).find(workspace.root)
+            if session:self.self_improvement_id=session['id']
+            self.status.set('Trabajo autónomo recuperado en espera. Puedes cancelar la espera.');return
+    def maybe_continue(self):
+        if self.closed or self.busy or self.restart_required or not self.autonomous.get() or not pending_wait(self.job):return
+        if self.goal.get('1.0','end').strip()!=self.job['goal']:return
+        try:mode=self.router.mode() if isinstance(self.router,Connections) else self.job.get('ai_mode','online')
+        except Unavailable:return
+        if mode!=self.job.get('ai_mode'):
+            hint='Cambiaste la IA. La espera conserva el modo original; pulsa Reanudar pendientes si quieres continuar con el modo nuevo.'
+            if self.team_hint.get()!=hint:self.team_hint.set(hint)
+            return
+        if not due(self.job,self.workspace,mode):return
+        # Consumir la espera antes de encolar, sin consultas ni otro temporizador periódico.
+        self.job.pop('next_retry_at',None);self.job['status']='Pausado';self.job['deferred_resumes']=self.job.get('deferred_resumes',0)+1;self.store.save(self.job)
+        self.status.set('La espera terminó; N retomará los pendientes con el mismo modo y proyecto.')
+        self.window.after_idle(self.run_team)
     def stop_work(self):
+        if not self.busy and self.cancel_waiting():return
         self.cancel.set();self.status.set('Deteniendo… La solicitud en curso puede tardar hasta su tiempo de espera; no se iniciarán más tareas.')
     def poll(self):
         if self.closed:return
@@ -348,15 +518,30 @@ class App:
                     self.table.selection_set(self.job['tasks'][0]['id']);self.show_task('activity')
                 elif self.detail_mode=='report':self.show_report()
                 else:self.show_task()
+                if kind=='finished' and self.self_improvement_id and self.job['status']=='Completado' and self.job.get('autonomous') is True:self.auto_verify_improvement=True
                 self.status.set('Revisa los encargos y pulsa Iniciar equipo.' if kind=='prepared' else 'Equipo: '+data['status'])
             elif kind=='task':
                 ident,status=data
                 if self.table.exists(ident):self.table.set(ident,'status',status)
             elif kind=='updated':updated_job=data
             elif kind in ('route','status'):self.status.set(data)
-            elif kind=='connection':self.status.set(str(data)+' modelos disponibles en tus conexiones. Cada proveedor aplica sus cuotas gratuitas.')
-            elif kind=='error':self.status.set(data);self.write('Aviso',data)
-            elif kind=='idle':self.busy=False;self.controls();self.refresh()
+            elif kind=='improvement_verified':self.review_improvement(data);self.status.set('Mejora verificada. Revisa el cambio antes de aplicarlo.')
+            elif kind=='improvement_applied':self.restart_required=True;self.status.set('Mejora aplicada con respaldo en '+data['backup']+'. Cierra y vuelve a abrir N para activarla.');self.controls()
+            elif kind=='connection':self.mode_label.set(self.mode_description());self.status.set(self.mode_description()+' · '+str(data)+' modelos disponibles.')
+            elif kind=='local_catalog':
+                dialog,picker,hint,button,auto,names,error=data
+                if dialog.winfo_exists():
+                    picker.configure(values=[auto]+names);hint.set(error or 'Instalados: '+', '.join(names));button.configure(state='normal')
+            elif kind=='error':self.status.set(str(data).splitlines()[0][:230]+' · Detalles en Conversación.');self.write('Aviso',data)
+            elif kind=='idle':
+                self.busy=False;self.controls();self.refresh()
+                if self.auto_start_improvement:
+                    self.auto_start_improvement=False
+                    if not self.cancel.is_set() and self.job and self.job['status']=='Preparado':self.window.after_idle(self.run_team)
+                elif self.auto_verify_improvement:
+                    self.auto_verify_improvement=False
+                    if not self.cancel.is_set() and self.self_improvement_id:
+                        ident=self.self_improvement_id;self.window.after_idle(lambda ident=ident:self.launch(lambda token:Improvement(self.project).verify(ident,token),'improvement_verified'))
         if updated_job and self.job and self.job['id']==updated_job:
             current=self.store.load(updated_job)
             if current:self.job=merge_job(self.job,current);activity_changed=True
@@ -367,6 +552,7 @@ class App:
             dialog,request=self.approval_dialog;request['event'].set();dialog.destroy();self.approval_dialog=None
         self.next_approval()
         if self.approval_dialog is None:self.review_button.pack_forget()
+        self.maybe_continue()
         self.poll_id=self.window.after(80 if self.busy else (2000 if self.window.winfo_viewable() else 4000),self.poll)
     def close(self):
         if self.closed:return

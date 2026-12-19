@@ -18,4 +18,12 @@ class TestNativeToolBridge(unittest.TestCase):
   wire=messages([{'role':'assistant','content':'{"final":"done"}'},{'role':'user','content':feedback({'missing_files':['a.py'],'pending_checks':[]})}])
   self.assertEqual(wire[0]['tool_calls'][0]['function']['name'],'finish');self.assertEqual(json.loads(wire[1]['content'])['missing_files'],['a.py'])
  def test_only_existing_project_actions_are_declared(self):
-  self.assertEqual({d['function']['name'] for d in definitions()},{'list_files','read_file','write_file','run','finish'})
+  self.assertEqual({d['function']['name'] for d in definitions()},{'list_files','read_file','write_file','edit_file','run','finish','web_search','web_read'})
+
+ def test_invalid_native_types_are_format_errors_not_unhandled_tool_errors(self):
+  item=self.call('write_file',{'path':'a.py','content':{'invalid':'object'},'expected_sha256':'missing'})
+  with self.assertRaises(ValueError):reply({'tool_calls':[item]})
+  raw=reply({'tool_calls':[item]},validate=False)
+  from n_core.tool_agent import parse_reply
+  from n_core.tools import ToolError
+  with self.assertRaises(ToolError):parse_reply(raw)

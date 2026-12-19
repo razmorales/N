@@ -48,3 +48,17 @@ print('ISOLATED_OK')
  def test_review_denial_never_starts_process(self):
   with self.assertRaises(ToolError):self.ws.run(['python3','-c','print("not executed")'],lambda *a:False,self.cancel)
   events=(self.ws.audit_dir/'actions.jsonl').read_text();self.assertNotIn('executed',events)
+
+
+class TestReadOnlyReference(unittest.TestCase):
+ def test_reference_is_read_only_inside_the_execution_copy(self):
+  import tempfile,threading
+  from pathlib import Path
+  from n_core.tools import Workspace
+  with tempfile.TemporaryDirectory() as tmp:
+   root=Path(tmp);project=root/'project';project.mkdir();state=root/'state';state.mkdir();(project/'reference').mkdir();(project/'reference/original.txt').write_text('original')
+   code='from pathlib import Path\ntry:Path("reference/original.txt").write_text("changed")\nexcept OSError:print("READ_ONLY")\nelse:raise RuntimeError("reference was writable")\n'
+   (project/'check.py').write_text(code);workspace=Workspace(project,state)
+   try:
+    result=workspace.run(['python3','check.py'],lambda *a:True,threading.Event(),readonly_paths=['reference']);self.assertEqual(result['exit_code'],0,result['output']);self.assertIn('READ_ONLY',result['output']);self.assertEqual((project/'reference/original.txt').read_text(),'original')
+   finally:workspace.close()

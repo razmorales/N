@@ -7,8 +7,11 @@ from pathlib import Path
 import urllib.request, urllib.error
 
 class Unavailable(RuntimeError): pass
+class TemporaryUnavailable(Unavailable):
+    def __init__(self,message,retry_after=30):super().__init__(message);self.retry_after=max(1,min(float(retry_after),3600))
 class Cancelled(RuntimeError): pass
-class DailyLimit(Unavailable): pass
+class DailyLimit(Unavailable):
+    def __init__(self,message,retry_at=None):super().__init__(message);self.retry_at=retry_at
 class CostViolation(Unavailable): pass
 
 
@@ -35,7 +38,7 @@ class Router:
         self.opener=urllib.request.build_opener(NoRedirect())
         self.transport=transport or self._request
         self.lock=threading.Lock();self.slots=threading.BoundedSemaphore(2)
-        self.catalog=[];self.checked=0;self.preferred=None;self.cooldown={};self.route_local=threading.local();self.daily_reset=0
+        self.catalog=[];self.checked=0;self.preferred=None;self.cooldown={};self.route_local=threading.local();self.daily_reset=0;self.daily_known=False
     @contextmanager
     def observe_routes(self,callback):
         previous=getattr(self.route_local,'callback',None);self.route_local.callback=callback
@@ -73,8 +76,9 @@ class Router:
         headers=metadata.get('headers',{})
         try:reset=float(headers.get('X-RateLimit-Reset',0))/1000
         except (ValueError,TypeError,AttributeError):reset=0
-        with self.lock:self.daily_reset=reset if time.time()<reset<time.time()+172800 else time.time()+60
-        raise DailyLimit(self.quota_message())
+        with self.lock:
+            self.daily_known=time.time()<reset<time.time()+172800;self.daily_reset=reset if self.daily_known else time.time()+60
+        raise DailyLimit(self.quota_message(),self.daily_reset if self.daily_known else None)
     def key(self):
         value=os.environ.get('OPENROUTER_API_KEY','').strip()
         if value:return value
@@ -109,13 +113,13 @@ class Router:
     def complete(self,messages,cancel=None,max_tokens=1200):
         cancel=cancel or threading.Event()
         if cancel.is_set():raise Cancelled('Trabajo detenido.')
-        if self.daily_reset>time.time():raise DailyLimit(self.quota_message())
+        if self.daily_reset>time.time():raise DailyLimit(self.quota_message(),self.daily_reset if self.daily_known else None)
         key=self.key();names=self.models()
         with self.lock:
             preferred=self.preferred
             candidates=[n for n in names if self.cooldown.get(n,0)<=time.monotonic()]
         if preferred in candidates:candidates.remove(preferred);candidates.insert(0,preferred)
-        if not candidates:raise Unavailable('Las rutas gratuitas están temporalmente limitadas. Puedes reanudar más tarde.')
+        if not candidates:raise TemporaryUnavailable('Las rutas gratuitas están temporalmente limitadas.',min((self.cooldown.get(n,time.monotonic()+30) for n in names),default=time.monotonic()+30)-time.monotonic())
         clean=[{'role':m['role'],'content':redact(m['content'])} for m in messages if m['role'] in ('system','user','assistant')]
         if sum(len(m['content']) for m in clean)>45_000:raise Unavailable('El contexto es demasiado largo. Divide el objetivo en tareas más pequeñas.')
         while not self.slots.acquire(timeout=.1):
@@ -154,5 +158,5 @@ class Router:
                     with self.lock:self.cooldown[name]=time.monotonic()+60
                 except (OSError,ValueError,KeyError,IndexError,TypeError):
                     with self.lock:self.cooldown[name]=time.monotonic()+30
-            raise Unavailable('Se agotaron los intentos gratuitos disponibles. El trabajo quedó pausado; puedes reanudarlo más tarde.')
+            raise TemporaryUnavailable('Se agotaron los intentos gratuitos disponibles.',min((self.cooldown.get(n,time.monotonic()+30) for n in names),default=time.monotonic()+30)-time.monotonic())
         finally:self.slots.release()

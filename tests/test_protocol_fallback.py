@@ -20,7 +20,7 @@ class TestProtocolFallback(unittest.TestCase):
     result=ToolAgent(router,workspace,lambda p,c:approved.append(p) or True,progress=lambda *e:events.append(e)).run('Reglas','Crear ok.py',threading.Event())
     self.assertTrue(result[3]);self.assertEqual(calls,['openrouter/free','good:free','good:free'])
     self.assertEqual(len(approved),1);self.assertEqual((workspace.root/'ok.py').read_text(),'print("real")\n')
-    self.assertTrue(any(e[0]=='Cambiando modelo' for e in events))
+    self.assertTrue(any(e[0]=='Corrigiendo formato' for e in events))
    finally:workspace.close()
  def test_malformed_batch_is_validated_before_any_write(self):
   with self.assertRaises(ToolError):parse_reply(json.dumps({'actions':[{'action':'write_file','path':'one.py','content':'ok','expected_sha256':'missing'},{'action':'write_file','path':'two.py','content':['bad'],'expected_sha256':'missing'}]}))

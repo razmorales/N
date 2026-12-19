@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""N: agente coordinador sin voz ni modelos locales. Ejecuta python3 main.py."""
+"""N: agente coordinador sin voz, con IA gratuita en línea o local. Ejecuta python3 main.py."""
 import argparse,fcntl,os,signal
 from pathlib import Path
 

@@ -1,8 +1,13 @@
 """Conexión directa opcional a Groq Free y respaldo OpenRouter de precio cero."""
 from contextlib import contextmanager
-import json,os,threading,time,urllib.error
+from pathlib import Path
+import json,os,re,threading,time,urllib.error
 from n_core import groq_tools
-from n_core.router import Router,Unavailable,Cancelled,CostViolation,redact
+from n_core.local import LocalOllama
+from n_core.web import Web
+from n_core.router import Router,Unavailable,Cancelled,CostViolation,DailyLimit,TemporaryUnavailable,redact
+
+class RequestTooLarge(Unavailable):pass
 
 GROQ_MODELS=('openai/gpt-oss-120b','qwen/qwen3.8-27b','openai/gpt-oss-20b')
 
@@ -33,6 +38,20 @@ class GroqFree(Router):
         url='https://api.groq.com/openai/v1/chat/completions'
         try:return self.transport(url,payload,key)
         except urllib.error.HTTPError as error:
+            if error.code==429:
+                try:message=str(json.loads(error.read(12000)).get('error',{}).get('message',''))
+                except (ValueError,AttributeError,TypeError):message=''
+                if 'request too large' in message.lower():
+                    limit=re.search(r'Limit[: ]+([\d,]+)',message,re.I);requested=re.search(r'Requested[: ]+([\d,]+)',message,re.I)
+                    if limit and requested:
+                        maximum=int(payload.get('max_completion_tokens',1200))-(int(requested[1].replace(',',''))-int(limit[1].replace(',','')))-128
+                        minimum=512 if groq_tools.is_repair(payload.get('messages',[])) else 1024
+                        if minimum<=maximum<int(payload.get('max_completion_tokens',1200)):
+                            retry=dict(payload);retry['max_completion_tokens']=maximum
+                            self.wait_notice('Groq indicó un límite de tamaño: N reduce solo el presupuesto de salida y conserva las instrucciones y datos.','Consultando modelo')
+                            return self.transport(url,retry,key)
+                    raise RequestTooLarge('El contexto no cabe en el límite gratuito de ese modelo; no se esperará una cuota que no resuelve el tamaño.') from None
+                raise
             if error.code!=400 or 'response_format' not in payload:raise
             try:
                 detail=json.loads(error.read(12000)).get('error',{});code=detail.get('code');message=redact(str(detail.get('message','')))[:250]
@@ -44,10 +63,12 @@ class GroqFree(Router):
             retry=dict(payload);retry.pop('response_format')
             return self.transport(url,retry,key)
     def wait_capacity(self,cancel,deadline):
-        with self.lock:until=min((self.cooldown.get(name,0) for name in self.catalog),default=0)
+        with self.lock:
+            if self.catalog and all(self.cooldown_kind.get(name)=='context' for name in self.catalog):raise Unavailable('El contexto supera el tamaño admitido por las rutas gratuitas de Groq. Se intentará el respaldo gratuito si está disponible.')
+            until=min((self.cooldown.get(name,0) for name in self.catalog),default=0)
         delay=max(0,until-time.monotonic())
         if delay<=0:return
-        if delay>deadline-time.monotonic():raise Unavailable('La cuota gratuita de Groq requiere una pausa más larga. Reanuda después; no se usarán modelos de pago.')
+        if delay>deadline-time.monotonic():raise TemporaryUnavailable('La cuota gratuita de Groq requiere una pausa más larga; no se usarán modelos de pago.',delay)
         with self.lock:quota=any(self.cooldown_kind.get(name)=='quota' for name in self.catalog if self.cooldown.get(name,0)>time.monotonic())
         self.wait_notice('Groq espera '+str(max(1,int(delay)+1))+' s para '+('renovar su cuota gratuita' if quota else 'reintentar una respuesta del servicio')+'; puedes detener el trabajo.','Esperando cuota' if quota else 'Esperando servicio')
         if cancel.wait(delay):raise Cancelled('Trabajo detenido durante la espera de cuota.')
@@ -95,6 +116,9 @@ class GroqFree(Router):
                         if reported not in GROQ_MODELS:raise Unavailable('Groq devolvió un modelo fuera de la lista permitida.')
                         with self.lock:self.preferred=reported;self.preferred_by_kind[kind]=reported
                         return redact(text),'Groq · '+reported
+                    except RequestTooLarge:
+                        with self.lock:self.cooldown[name]=time.monotonic()+60;self.cooldown_kind[name]='context'
+                        continue
                     except urllib.error.HTTPError as error:
                         if error.code==400:
                             try:code=json.loads(error.read(12000)).get('error',{}).get('code')
@@ -111,23 +135,30 @@ class GroqFree(Router):
                     except (OSError,ValueError,KeyError,IndexError,TypeError) as error:
                         self.wait_notice('Groq: respuesta no utilizable ('+redact(str(error))[:150]+'). Se intentará otra ruta permitida.','Corrigiendo formato')
                         with self.lock:self.cooldown[name]=time.monotonic()+3;self.cooldown_kind[name]='format'
-            raise Unavailable('Los modelos gratuitos de Groq no están disponibles o alcanzaron sus límites; el trabajo puede reanudarse.')
+            raise TemporaryUnavailable('Los modelos gratuitos de Groq no están disponibles o alcanzaron sus límites.',min((self.cooldown.get(n,time.monotonic()+30) for n in names),default=time.monotonic()+30)-time.monotonic())
         finally:self.slots.release()
     def reject_format(self,model):super().reject_format(model.removeprefix('Groq · '))
 
 class Connections:
     def __init__(self,root,emit=None):
-        self.openrouter=Router(root,emit=emit);self.groq=GroqFree(root,emit=emit);self.local=threading.local();self.emit=emit or (lambda text:None)
+        self.root=Path(root);self.web=Web(self.root,mode=self.mode);self.ollama=LocalOllama(root,emit=emit);self.openrouter=Router(root,emit=emit);self.groq=GroqFree(root,emit=emit);self.local=threading.local();self.emit=emit or (lambda text:None)
+    def mode(self):
+        path=self.root/'config/ai_mode'
+        if path.is_symlink():raise Unavailable('La configuración del modo de IA no es válida.')
+        mode=path.read_text().strip() if path.is_file() else 'online'
+        if mode not in ('online','local'):raise Unavailable('Elige IA local o en línea en Ajustes.')
+        return mode
     @contextmanager
     def observe_routes(self,callback):
-        with self.openrouter.observe_routes(callback),self.groq.observe_routes(callback):yield
+        with self.openrouter.observe_routes(callback),self.groq.observe_routes(callback),self.ollama.observe_routes(callback):yield
     @contextmanager
     def observe_waits(self,callback):
-        with self.openrouter.observe_waits(callback),self.groq.observe_waits(callback):yield
+        with self.openrouter.observe_waits(callback),self.groq.observe_waits(callback),self.ollama.observe_waits(callback):yield
     def reject_format(self,model):
         provider=getattr(self.local,'provider',None)
         if provider:provider.reject_format(model)
     def models(self,refresh=False):
+        if self.mode()=='local':return self.ollama.models(refresh)
         names=[];errors=[]
         for provider in ([self.groq] if self.groq.enabled() else [])+[self.openrouter]:
             try:names.extend(provider.models(refresh))
@@ -135,10 +166,24 @@ class Connections:
         if not names:raise Unavailable(' · '.join(errors))
         return names
     def complete(self,messages,cancel=None,max_tokens=1200):
-        errors=[]
+        mode=self.mode();web=self.web.enabled()
+        status='ESTADO REAL DE LA APLICACIÓN: IA '+('local en Ollama' if mode=='local' else 'en línea, con rutas gratuitas configuradas')+'; consultas web '+('habilitadas' if web else 'desactivadas')+'. No afirmes haber buscado o actuado sin recibos. El modelo exacto se muestra en el estado de N al responder.'
+        rows=[dict(row) for row in messages]
+        first=next((row for row in rows if row.get('role')=='system'),None)
+        if first is not None:first['content']=status+'\n'+first['content']
+        else:rows.insert(0,{'role':'system','content':status})
+        if mode=='local':
+            self.local.provider=self.ollama
+            return self.ollama.complete(rows,cancel,max_tokens)
+        errors=[];temporary=[];daily=[]
         for provider in ([self.groq] if self.groq.enabled() else [])+[self.openrouter]:
             self.local.provider=provider
-            try:return provider.complete(messages,cancel,max_tokens)
+            try:return provider.complete(rows,cancel,max_tokens)
             except CostViolation:raise
-            except Unavailable as error:errors.append(str(error));self.emit(str(error))
+            except Unavailable as error:
+                errors.append(str(error));self.emit(str(error))
+                if isinstance(error,TemporaryUnavailable):temporary.append(error.retry_after)
+                elif isinstance(error,DailyLimit):daily.append(error)
+        if temporary:raise TemporaryUnavailable(' · '.join(errors),min(temporary))
+        if daily:raise DailyLimit(' · '.join(errors),min((item.retry_at for item in daily if item.retry_at),default=None))
         raise Unavailable(' · '.join(errors))

@@ -16,7 +16,7 @@ def brief_result(result,limit=20_000):
     if isinstance(result,list):return [brief_result(row,max(600,limit//max(len(result),1))) for row in result]
     if not isinstance(result,dict):return result
     row={key:brief_result(value,limit) if isinstance(value,(dict,list)) else value for key,value in result.items()}
-    for key in ('content','output'):
+    for key in ('content','output','text'):
         if isinstance(row.get(key),str) and len(row[key])>limit:
             row[key]=clip(row[key],limit);row['context_truncated']=True
     if isinstance(row.get('entries'),list) and len(row['entries'])>40:

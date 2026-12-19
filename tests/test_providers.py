@@ -19,7 +19,7 @@ class TestFreeConnections(unittest.TestCase):
    calls.append((url,payload));return {'model':payload['model'],'choices':[{'message':{'content':'{"final":"ok"}'},'finish_reason':'stop'}]}
   r=GroqFree(self.root,transport=transport);out=r.complete([{'role':'system','content':'HERRAMIENTAS REALES'}])
   self.assertIn('qwen/qwen3.8-27b',out[1]);url,payload=calls[0]
-  self.assertEqual(url,'https://api.groq.com/openai/v1/chat/completions');self.assertEqual(payload['tool_choice'],'required');self.assertEqual({t['function']['name'] for t in payload['tools']},{'list_files','read_file','write_file','run','finish'})
+  self.assertEqual(url,'https://api.groq.com/openai/v1/chat/completions');self.assertEqual(payload['tool_choice'],'required');self.assertEqual({t['function']['name'] for t in payload['tools']},{'list_files','read_file','write_file','edit_file','run','finish','web_search','web_read'})
   self.assertEqual(payload['reasoning_effort'],'none');self.assertEqual(payload['reasoning_format'],'hidden');self.assertFalse(payload['parallel_tool_calls']);self.assertEqual(r.models(),list(GROQ_MODELS))
  def test_cost_violation_never_falls_back_to_another_service(self):
   self.enable();r=Connections(self.root);calls=[]
@@ -31,7 +31,7 @@ class TestFreeConnections(unittest.TestCase):
   self.enable();r=Connections(self.root);r.groq.complete=lambda *a,**k:(_ for _ in ()).throw(Unavailable('Quota'))
   messages=[{'role':'user','content':'Encargo y recibos'}];seen=[]
   r.openrouter.complete=lambda m,*a:seen.append(m) or ('ok','test:free')
-  self.assertEqual(r.complete(messages),('ok','test:free'));self.assertIs(seen[0],messages)
+  self.assertEqual(r.complete(messages),('ok','test:free'));self.assertEqual(seen[0][-1],messages[-1]);self.assertIn('ESTADO REAL DE LA APLICACIÓN',seen[0][0]['content']);self.assertEqual(messages,[{'role':'user','content':'Encargo y recibos'}])
  def test_private_store_and_reports_redact_groq_credentials(self):
   self.assertNotIn('x'*40,redact('clave gsk_'+'x'*40))
  def test_short_quota_wait_can_be_cancelled_without_another_request(self):
@@ -79,3 +79,14 @@ class TestFreeConnections(unittest.TestCase):
   self.assertEqual(sent[0]['model'],'openai/gpt-oss-120b');self.assertEqual(sent[0]['reasoning_effort'],'medium');self.assertEqual(sent[0]['max_completion_tokens'],3600)
   r.complete([{'role':'system','content':'HERRAMIENTAS REALES'},{'role':'user','content':'Mi objetivo menciona AssertionError'}])
   self.assertEqual(sent[1]['model'],'qwen/qwen3.8-27b');self.assertEqual(sent[1]['reasoning_effort'],'none')
+
+ def test_oversized_token_reservation_reduces_only_output_once(self):
+  import urllib.error,io
+  self.enable();sent=[]
+  def transport(url,payload=None,key=None):
+   if payload is None:return {'data':[{'id':GROQ_MODELS[0]}]}
+   sent.append(payload)
+   if len(sent)==1:raise urllib.error.HTTPError(url,429,'Too large',{},io.BytesIO(b'{"error":{"message":"Request too large: Limit 8,000, Requested 9,000. Reduce your message size."}}'))
+   return {'model':payload['model'],'choices':[{'message':{'content':'ok'},'finish_reason':'stop'}]}
+  router=GroqFree(self.root,transport=transport);messages=[{'role':'user','content':'No truncar estas instrucciones'}];text,model=router.complete(messages,max_tokens=2400)
+  self.assertEqual(text,'ok');self.assertEqual(len(sent),2);self.assertEqual(sent[1]['max_completion_tokens'],1272);self.assertEqual(sent[1]['messages'],sent[0]['messages']);self.assertEqual(router.cooldown,{})
