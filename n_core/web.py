@@ -23,7 +23,11 @@ def target(url):
  if not isinstance(url,str) or len(url)>2000 or any(c in url for c in '\r\n\0'):raise Unavailable('URL no válida.')
  try:row=urlsplit(url)
  except ValueError:raise Unavailable('URL no válida.') from None
- try:port=row.port or (443 if row.scheme=='https' else 80)
+ try:
+     port=row.port
+     if port is not None and port==0:
+         raise Unavailable('Puerto web no válido.')
+     port=port or (443 if row.scheme=='https' else 80)
  except ValueError:raise Unavailable('Puerto web no válido.') from None
  if row.scheme not in ('http','https') or not row.hostname or row.username is not None or row.password is not None or port!=(443 if row.scheme=='https' else 80):raise Unavailable('Solo páginas públicas HTTP/HTTPS, sin credenciales ni puertos especiales.')
  try:

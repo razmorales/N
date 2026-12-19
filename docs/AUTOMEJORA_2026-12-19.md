@@ -1,5 +1,7 @@
 # Automejora real de N — 19 de diciembre de 2026
 
+**Actualización:** la prueba adicional que quedó pendiente por cuota ya fue retomada, completada y aplicada con respaldo. Véase el [informe de la reanudación](AUTOMEJORA_REANUDADA_2026-12-19.md). Las secciones siguientes conservan los resultados de los intentos iniciales.
+
 N escribió y comprobó una mejora de su propio código con modelos gratuitos de Groq Free. Codex corrigió el motor de trabajo y proporcionó el objetivo y los criterios externos; **no escribió el parche ni las pruebas generadas de esa mejora**. No fue descubrimiento independiente del fallo por N.
 
 ## Resultado verificado
@@ -29,7 +31,7 @@ Qwen3:1.7b, contexto 4096, dos hilos y cero GPU siguió inventando fragmentos al
 
 Una prueba de planificación pequeña produjo una modificación y pruebas propias que aprobaban, pero una comprobación externa detectó que el puerto explícito cero seguía llegando a DNS. El verificador bloqueó ese cambio. Se intentó corregirlo, incluyendo desde el principio esa regresión como criterio del encargo, sin alterar manualmente el código generado.
 
-Estado del último intento adicional: **Esperando cuota**; verificado: **False**.
+Estado del intento adicional antes de la reanudación: **Esperando cuota**; verificado: **False**.
 
 No se aplicó esa copia: los límites gratuitos o los pendientes conservados impiden darla por terminada. El fallo no se oculta como éxito.
 

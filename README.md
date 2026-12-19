@@ -97,3 +97,8 @@ En Cómo usar N → Mejorar N y ver aprendizaje puedes escribir un objetivo conc
 El modo Ollama usa un [esquema JSON de salida](https://docs.ollama.com/capabilities/structured-outputs) y un contexto actual sin repetir todos los intercambios. Se conservan CPU con dos hilos, cero GPU, una inferencia a la vez y liberación tras la pausa. El esquema no concede permisos: las acciones siguen pasando por la validación y autorización de N. Los modelos locales muy pequeños aún pueden fallar al programar; para poco consumo de esta computadora y mejoras de código se conserva la IA gratuita en línea. No se cambia de modo automáticamente.
 
 Véase el informe de las pruebas reales de automejora del 19 de diciembre de 2026 en `docs/AUTOMEJORA_2026-12-19.md`.
+
+
+### Prueba pendiente de automejora: resuelta
+
+N retomó el caso del puerto explícito cero, escribió la corrección y la prueba de que se rechaza antes de consultar DNS. Se verificó y aplicó con respaldo: 177 pruebas completas aprobadas, sin omisiones, y 11 casos independientes de compatibilidad. Se usaron solo las conexiones gratuitas existentes, un puesto de trabajo y ningún modelo local. [Informe de la reanudación](docs/AUTOMEJORA_REANUDADA_2026-12-19.md).
