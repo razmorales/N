@@ -8,6 +8,7 @@ from n_core.router import Router,Unavailable,Cancelled,redact
 from n_core.store import Store
 from n_core.guide import GUIDE,EXAMPLE
 from n_core.improvement import Improvement
+from n_core.self_review import SelfReview
 from n_core.continuity import pending_wait,due,cancel_wait
 from n_core.agents import Coordinator,SYSTEM,report
 from n_core.tools import Workspace,ToolError
@@ -360,6 +361,20 @@ class App:
         tk.Label(dialog,text='MEJORAR N CON PRUEBAS',bg=PANEL,fg=ACCENT,font=('DejaVu Sans Mono',13,'bold')).pack(anchor='w',padx=16,pady=12)
         facts=self.store.lesson_summary()
         tk.Label(dialog,text='Aprendizaje verificado: '+str(facts['verified_jobs'])+' trabajos, '+str(facts['checks'])+' comprobaciones aprobadas.\nN conserva métricas de los resultados y las usa como contexto en ese proyecto.\nNo entrena el modelo ni cambia sus permisos.\n\nLas mejoras de código se preparan en una copia sin claves ni datos privados.\nAntes de aplicarlas, N ejecuta las pruebas originales y las de la copia\nen aislamiento. Podrás revisar los cambios y aplicarlos con respaldo.'+('\n\nPatrones aprendidos:\n'+'\n'.join('• '+line for line in facts.get('lessons',[])) if facts.get('lessons') else ''),justify='left',bg=PANEL,fg=INK,wraplength=650).pack(anchor='w',padx=16,pady=8)
+        def autonomous_review(resume=None):
+            if self.busy:return
+            draft=self.goal.get('1.0','end').strip()
+            if draft:self.store.export('# Borrador antes de la revisión autónoma\n\n'+draft)
+            if self.job:self.store.save(self.job)
+            self.cancel_waiting();self.self_improvement_id=None;self.auto_start_improvement=False;self.auto_verify_improvement=False
+            dialog.destroy()
+            if self.help_window is not None:self.help_window.destroy();self.help_window=None
+            engine=SelfReview(self.project,self.router,lambda *event:self.events.put(event))
+            self.launch(lambda token:engine.run(resume or engine.create(apply=True),token),'self_review')
+        self.button(dialog,'Detectar y completar una mejora con respaldo',autonomous_review).pack(anchor='w',padx=16,pady=8)
+        tk.Label(dialog,text='Un ciclo por pulsación: N elige un fallo, demuestra que existe y lo corrige.\nAplica solo si la prueba protegida y las originales aprueban; guarda respaldo.\nSe limita a texto, actividad y métricas, sin tocar permisos ni conexiones.',justify='left',bg=PANEL,fg=SOFT).pack(anchor='w',padx=16,pady=(0,8))
+        pending=SelfReview(self.project,self.router).pending()
+        if pending:self.button(dialog,'Reanudar revisión autónoma pendiente',lambda:autonomous_review(pending['id'])).pack(anchor='w',padx=16,pady=4)
         tk.Label(dialog,text='¿Qué quieres que mejore? Una mejora pequeña por vez reduce consumo y errores.',bg=PANEL,fg=SOFT).pack(anchor='w',padx=16,pady=(8,0))
         request=self.text(dialog,height=3,width=70);request.pack(fill='x',padx=16,pady=8)
         request.insert('1.0','Encuentra y corrige un caso límite real en un módulo pequeño de N; añade una prueba que lo reproduzca. Si no encuentras un fallo fundamentado, informa el pendiente sin inventar una mejora.')
@@ -526,6 +541,20 @@ class App:
                 else:self.show_task()
                 if kind=='finished' and self.self_improvement_id and self.job['status']=='Completado' and self.job.get('autonomous') is True:self.auto_verify_improvement=True
                 self.status.set('Revisa los encargos y pulsa Iniciar equipo.' if kind=='prepared' else 'Equipo: '+data['status'])
+            elif kind=='auto_job':
+                self.job=data;self.goal.configure(state='normal');self.goal.delete('1.0','end');self.goal.insert('1.0',data['goal']);self.goal_summary.set('Objetivo: '+data['goal'][:160]);self.tabs.select(1);self.refresh()
+            elif kind=='self_review':
+                if data.get('job'):
+                    self.job=data['job']
+                    if self.workspace:self.workspace.close()
+                    self.workspace=Workspace(data['workspace'],self.project);self.project_label.set('Revisión autónoma: '+data['workspace']);self.refresh()
+                description='Revisión autónoma: '+data['status']
+                if data.get('finding'):description+='\nN detectó: '+data['finding']['problem']
+                if data.get('application'):
+                    self.restart_required=True;description+='\nAplicada con respaldo en '+data['application']['backup']+'. Cierra y vuelve a abrir N para activarla.'
+                if data.get('reason'):description+='\n'+data['reason']
+                if data['status'] not in ('Completado','Sin mejora'):description+='\nPuedes reanudarla desde Mejorar N.'
+                self.write('Automejora',description);self.status.set('Automejora aplicada con respaldo. Cierra y vuelve a abrir N para activarla.' if data.get('application') else description.splitlines()[0]);self.controls()
             elif kind=='task':
                 ident,status=data
                 if self.table.exists(ident):self.table.set(ident,'status',status)

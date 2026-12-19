@@ -102,3 +102,10 @@ Véase el informe de las pruebas reales de automejora del 19 de diciembre de 202
 ### Prueba pendiente de automejora: resuelta
 
 N retomó el caso del puerto explícito cero, escribió la corrección y la prueba de que se rechaza antes de consultar DNS. Se verificó y aplicó con respaldo: 177 pruebas completas aprobadas, sin omisiones, y 11 casos independientes de compatibilidad. Se usaron solo las conexiones gratuitas existentes, un puesto de trabajo y ningún modelo local. [Informe de la reanudación](docs/AUTOMEJORA_REANUDADA_2026-12-19.md).
+
+
+## N detecta una mejora por sí mismo
+
+En Cómo usar N → Mejorar N y ver aprendizaje, **Detectar y completar una mejora con respaldo** inicia un solo ciclo autónomo. N recibe fuentes reales de texto, actividad y métricas, elige un hallazgo, crea una regresión que debe fallar antes de la corrección y la conserva protegida. Aplica únicamente si aprueban las pruebas originales y las nuevas, con versiones comprobadas y respaldo. Después hay que reiniciar N para activar el cambio. Si no demuestra una mejora, no aplica nada; una pausa puede retomarse desde el mismo panel.
+
+Este modo no cambia permisos ni conexiones y no edita su ejecutor. Usa un agente y conserva la elección explícita de IA local o gratuita en línea. No ejecuta revisiones periódicas por su cuenta. En la prueba real eligió y corrigió la tolerancia de `activity.visible` a un registro sin estado, sin que Codex le asignara ese problema. [Informe del ciclo y sus límites](docs/REVISION_AUTONOMA_2026-12-19.md).

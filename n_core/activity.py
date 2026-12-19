@@ -29,7 +29,7 @@ def merge_job(previous,incoming):
 
 def visible(task):
     live=task.get('live',{})
-    state=live.get('state') or task['status']
+    state=live.get('state') or task.get('status','')
     default='Listo para empezar.' if state=='Lista' else 'Selecciona el subagente para consultar su resultado.'
     return state,live.get('detail',default),live.get('model') or task.get('model','')
 
