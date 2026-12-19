@@ -16,12 +16,13 @@ class IdleReview:
   if folder.is_symlink():raise ToolError('La carpeta privada de revisión no es válida.')
   folder.mkdir(mode=0o700,exist_ok=True);self.path=folder/'idle_review.json'
   if self.path.is_symlink():raise ToolError('El estado de revisión no es válido.')
-  self.state={'enabled':True,'next_at':0,'cycle_id':None,'attempts':0,'running':False}
+  self.state={'enabled':True,'next_at':0,'cycle_id':None,'attempts':0,'running':False,'ready_id':None}
   if self.path.exists():
    try:
     if self.path.stat().st_size>1000000:raise ValueError('Estado demasiado grande')
     data=json.loads(self.path.read_text())
     if not isinstance(data,dict) or not isinstance(data.get('enabled'),bool) or not finite(data.get('next_at')) or not isinstance(data.get('attempts'),int) or not 0<=data['attempts']<=3:raise ValueError('Estado incorrecto')
+    if data.get('ready_id') is not None and (not isinstance(data['ready_id'],str) or len(data['ready_id'])!=32 or any(c not in '0123456789abcdef' for c in data['ready_id'])):raise ValueError('Activación incorrecta')
     if data.get('cycle_id') is not None and (not isinstance(data['cycle_id'],str) or len(data['cycle_id'])!=32 or any(c not in '0123456789abcdef' for c in data['cycle_id'])):raise ValueError('Ciclo incorrecto')
     self.state=data;self.state['running']=False
    except (ValueError,OSError,TypeError):self.state.update(enabled=False,next_at=self.clock()+INTERVAL,last_status='Estado inválido; revisión automática pausada.')
@@ -39,10 +40,10 @@ class IdleReview:
  def set_enabled(self,value):
   with self.lock:self.state['enabled']=value is True;self.save()
  def due(self,idle_seconds,ready,mode):
-  return self.enabled and not self.state.get('running') and ready and mode=='online' and idle_seconds>=IDLE_SECONDS and self.clock()>=self.state['next_at']
+  return self.enabled and not self.state.get('ready_id') and not self.state.get('running') and ready and mode=='online' and idle_seconds>=IDLE_SECONDS and self.clock()>=self.state['next_at']
  def claim(self):
   with self.lock:
-   if not self.enabled or self.state.get('running') or self.clock()<self.state['next_at']:return False
+   if not self.enabled or self.state.get('running') or self.state.get('ready_id') or self.clock()<self.state['next_at']:return False
    if self.state.get('cycle_id') and self.state.get('attempts',0)>=3:self.state.update(cycle_id=None,attempts=0)
    now=self.clock();self.state.update(running=True,last_started=now,next_at=now+INTERVAL,last_status='Revisando')
    self.state['attempts']=self.state.get('attempts',0)+1 if self.state.get('cycle_id') else 1;self.save();return True
@@ -57,8 +58,10 @@ class IdleReview:
    elif isinstance(error,Cancelled):retry=now+RETRY_MINIMUM
    self.state.update(running=False,last_finished=now,last_status=status,last_error=redact(str(error))[:500] if error else '')
    self.state['next_at']=now+INTERVAL
+   if review and review.get('phase')=='apply' and not review.get('application'):self.state['ready_id']=review['id']
+   elif status in ('Completado','Sin mejora'):self.state['ready_id']=None
    if status in ('Completado','Sin mejora') or error is not None and not isinstance(error,(DailyLimit,TemporaryUnavailable,Cancelled)):
-    self.state.update(cycle_id=None,attempts=0)
+    self.state.update(cycle_id=None,ready_id=None,attempts=0)
    elif finite(retry) and now<retry<=now+172800 and self.state['attempts']<3:self.state['next_at']=max(now+RETRY_MINIMUM,retry)
    elif self.state['attempts']>=3:self.state.update(cycle_id=None,attempts=0)
    self.save()
@@ -70,11 +73,11 @@ class IdleReview:
    if desktop is not None:self.save()
    return desktop if isinstance(desktop,dict) else None
 
- def execute(self,engine,cancel):
+ def execute(self,engine,cancel,defer_apply=False):
   review=None;error=None
   try:
    ident=self.state.get('cycle_id');review=engine.load(ident) if ident else engine.create(apply=True)
-   self.attach(review['id']);review=engine.run(review,cancel)
+   self.attach(review['id']);review=engine.run(review,cancel,defer_apply=True) if defer_apply else engine.run(review,cancel)
   except Exception as failure:
    error=failure
    if self.state.get('cycle_id'):

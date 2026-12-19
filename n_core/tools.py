@@ -25,7 +25,8 @@ class Proposal:
     argv:tuple=()
 
 class Workspace:
-    def __init__(self,root,state_root):
+    def __init__(self,root,state_root,low_priority=False):
+        self.low_priority=low_priority is True
         path=Path(root).expanduser()
         if path.is_symlink():raise ToolError('Selecciona una carpeta real, no un enlace simbólico.')
         self.root=path.resolve(strict=True);self.state_root=Path(state_root).resolve()
@@ -243,6 +244,10 @@ class Workspace:
             actual=[allowed[argv[0]]]+(['-B','-s'] if argv[0]=='python3' else [])+argv[1:]
             command+=['--']+actual
             env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'}
+            if self.low_priority:
+                nice=shutil.which('nice')
+                if not nice:raise ToolError('Falta nice: no se ejecutará mantenimiento sin baja prioridad.')
+                command=[nice,'-n','10']+command
             process=subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                                      env=env,start_new_session=True)
             os.set_blocking(process.stdout.fileno(),False)

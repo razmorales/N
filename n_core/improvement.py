@@ -7,7 +7,7 @@ from n_core.router import Cancelled
 def digest(raw):return hashlib.sha256(raw).hexdigest()
 
 class Improvement:
- def __init__(self,root):self.root=Path(root).resolve();self.private=self.root/'data/self_improvement'
+ def __init__(self,root,low_priority=False):self.root=Path(root).resolve();self.private=self.root/'data/self_improvement';self.low_priority=low_priority is True
  def files(self,root):
   root=Path(root);rows=[]
   for name in ('main.py','README.md','run_n.sh'):
@@ -79,7 +79,7 @@ class Improvement:
    reference=verification/'reference_tests';reference.mkdir()
    for name in session['baseline']:
     if name.startswith('tests/') and name.endswith('.py'):(reference/Path(name).name).write_bytes((self.root/name).read_bytes())
-   test_workspace=Workspace(verification,self.root)
+   test_workspace=Workspace(verification,self.root,low_priority=self.low_priority)
    try:
     watch=self.files(candidate);before=source.versions(watch);checks=[]
     for directory in ('reference_tests','tests'):

@@ -115,6 +115,13 @@ Este modo no cambia permisos ni conexiones y no edita su ejecutor. Usa un agente
 
 La opción **Revisarme automáticamente cuando esté libre** está activada por defecto y puede desactivarse en Mejorar N. Mientras N esté abierto, espera cinco minutos sin actividad, sin tareas activas o en espera ni borradores pendientes. Inicia un solo ciclo de baja prioridad cada 24 horas; conserva el horario entre reinicios y reutiliza la cola ligera de la ventana, sin otro sondeo de red.
 
-Este modo automático solo funciona con la IA gratuita en línea seleccionada: no cambia el modo ni carga Ollama. Si escribes o pulsas un control, solicita pausar la revisión. Las cuotas con plazo válido pueden reintentarse tras al menos una hora, con hasta tres intentos por ciclo. Un fallo no abre un bucle de consultas.
+Este modo automático solo funciona con la IA gratuita en línea seleccionada: no cambia el modo ni carga Ollama. Una vez iniciada, la preparación continúa en un trabajador independiente: puedes conversar y ejecutar tareas. Tiene estado y cancelación separados, y hasta dos consultas simultáneas compartidas con prioridad para las nuevas solicitudes del usuario. Las pruebas de mantenimiento se ejecutan con baja prioridad de CPU. La instalación y el reinicio esperan a que N vuelva a estar libre, sin tareas ni borradores. Las cuotas con plazo válido pueden reintentarse tras al menos una hora, con hasta tres intentos por ciclo. Un fallo no abre un bucle de consultas.
 
 Se mantienen el hallazgo independiente, la prueba que debe fallar primero, la regresión protegida, las pruebas originales, las versiones exactas y el respaldo. Al aplicar una mejora, N se reinicia automáticamente después de guardar mensajes pendientes, objetivo, historial reciente, pestaña y trabajo guardado. El bloqueo de instancia se libera antes del reinicio. Los textos recientes se conservan en datos privados; si una carpeta cambió se solicita elegirla de nuevo. El cierre pedido por el usuario tiene prioridad. No ejecuta revisiones con N cerrado.
+
+
+## Automejora concurrente
+
+La preparación y verificación ya no usan el indicador de ocupado ni la cancelación de tus tareas. Hay una línea separada de progreso y **Pausar revisión**, que no detiene tu conversación o tu equipo. Se permiten como máximo dos consultas simultáneas en total y una de mantenimiento; las solicitudes de usuario en espera tienen prioridad. No se amplían los modelos ni se habilitan pagos.
+
+Una mejora verificada queda **Lista para aplicar**. Se conserva en la copia y no se instala mientras escribes o ejecutas tareas. Al volver a dejar N libre cinco minutos se comprueban las versiones y se aplica con respaldo, sin nuevas consultas al modelo. El reinicio también espera reposo y conserva textos y trabajo. [Informe de concurrencia](docs/MEJORA_CONCURRENTE_2026-12-19.md).

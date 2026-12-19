@@ -16,7 +16,9 @@ class TestSelfReview(unittest.TestCase):
   class Router:
    def mode(self):return 'test'
    def complete(self,messages,*a,**k):
-    test.sent.append(messages);return json.dumps(next(replies)),'test:free'
+    test.sent.append(messages)
+    if messages[0]['content'].startswith('VALIDADOR DE REGRESIÓN'):return json.dumps({'valid':True,'reason':'Prueba de fixture coherente'}),'test:free'
+    return json.dumps(next(replies)),'test:free'
   self.sent=[];return Router()
  def finding(self,reproducer=REPRO):return {'finding':{'path':'n_core/context.py','symbol':'norm','problem':'Negative values violate the documented zero minimum.','reproducer':reproducer}}
  def reads(self):return {'action':'read_symbol','path':'n_core/context.py','symbol':'norm'}
@@ -26,7 +28,7 @@ class TestSelfReview(unittest.TestCase):
   self.assertEqual(result['status'],'Completado');self.assertEqual(result['phase'],'done');self.assertNotEqual(result['baseline']['exit_code'],0);self.assertIn('AssertionError',result['baseline']['output']);self.assertIn('return max(0,x)',(self.root/'n_core/context.py').read_text())
   self.assertEqual((Path(result['application']['backup'])/'n_core/context.py').read_text(),original);self.assertEqual((self.root/result['test_path']).read_text(),REPRO);self.assertEqual((self.root/'config/secret').read_text(),'PRIVATE');self.assertFalse((Path(result['workspace'])/'config').exists())
  def test_passing_baseline_cannot_be_claimed_as_improvement(self):
-  repro=REPRO.replace('norm(-1),0','norm(1),1');engine=SelfReview(self.root,self.router(iter([self.reads(),self.finding(repro)])));state=engine.run(engine.create(),self.cancel)
+  repro=REPRO.replace('norm(-1),0','norm(1),1');engine=SelfReview(self.root,self.router(iter([self.reads(),self.finding(repro),{'no_change':'No hay otro fallo demostrado'}])));state=engine.run(engine.create(),self.cancel)
   self.assertEqual(state['status'],'Sin mejora');self.assertNotIn('application',state);self.assertIn('return x',(self.root/'n_core/context.py').read_text())
  def test_discovery_cannot_write_or_execute(self):
   engine=SelfReview(self.root,self.router(iter([{'action':'write_file','path':'n_core/context.py','content':'changed','expected_sha256':'missing'},{'no_change':'No reproducible issue'}])));state=engine.run(engine.create(),self.cancel)
@@ -48,3 +50,19 @@ class TestSelfReview(unittest.TestCase):
  def test_mode_change_is_not_silently_accepted(self):
   engine=SelfReview(self.root,self.router(iter([])));state=engine.create();state['mode']='local'
   with self.assertRaisesRegex(ToolError,'modo'):engine.run(state,self.cancel)
+ def test_preparation_does_not_apply_until_explicit_idle_activation(self):
+  original=(self.root/'n_core/context.py').read_text();replies=iter([self.reads(),self.finding(),self.reads(),{'action':'edit_file','path':'n_core/context.py','old_text':'return x','new_text':'return max(0,x)','expected_sha256':'last_seen'}]);engine=SelfReview(self.root,self.router(replies));state=engine.run(engine.create(),self.cancel,defer_apply=True)
+  self.assertEqual(state['status'],'Lista para aplicar');self.assertEqual(state['phase'],'apply');self.assertEqual((self.root/'n_core/context.py').read_text(),original);self.assertIn('verification',state);calls=len(self.sent)
+  state=engine.run(state,self.cancel);self.assertEqual(state['status'],'Completado');self.assertIn('application',state);self.assertEqual(len(self.sent),calls);self.assertIn('max(0,x)',(self.root/'n_core/context.py').read_text())
+
+ def test_refuted_hypothesis_is_reconsidered_within_discovery_budget(self):
+  passing=REPRO.replace('norm(-1),0','norm(1),1');responses=iter([self.reads(),self.finding(passing),self.finding(),self.reads(),{'action':'edit_file','path':'n_core/context.py','old_text':'return x','new_text':'return max(0,x)','expected_sha256':'last_seen'}]);engine=SelfReview(self.root,self.router(responses));state=engine.run(engine.create(),self.cancel)
+  self.assertEqual(state['status'],'Completado');self.assertEqual(len(state['rejected_findings']),1);self.assertEqual(state['calls'],5);self.assertEqual((self.root/state['test_path']).read_text(),REPRO)
+
+ def test_inconsistent_regression_is_rejected_before_execution(self):
+  base_router=self.router(iter([self.reads(),self.finding(),{'no_change':'No otro hallazgo'}]));original=base_router.complete
+  def complete(messages,*a,**k):
+   if messages[0]['content'].startswith('VALIDADOR DE REGRESIÓN'):return json.dumps({'valid':False,'reason':'Aserciones incompatibles'}),'test:free'
+   return original(messages,*a,**k)
+  base_router.complete=complete;engine=SelfReview(self.root,base_router);state=engine.run(engine.create(),self.cancel)
+  self.assertEqual(state['status'],'Sin mejora');self.assertNotIn('baseline',state);self.assertNotIn('application',state);self.assertIn('incoherente',state['rejected_findings'][0]['result']);self.assertEqual((self.root/'n_core/context.py').read_text(),'"""Negative values must become zero."""\ndef norm(x):return x\n')

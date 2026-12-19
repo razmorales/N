@@ -25,3 +25,7 @@ class TestIdleSchedule(unittest.TestCase):
   self.s.path.write_text('{"enabled":true,"next_at":"yesterday"}');restored=IdleReview(self.root,self.clock);self.assertFalse(restored.enabled);self.assertFalse(restored.claim())
  def test_desktop_is_private_and_consumed_only_once(self):
   self.s.save_desktop({'input':'borrador','goal':'objetivo'});restored=IdleReview(self.root,self.clock);self.assertEqual(restored.take_desktop()['input'],'borrador');self.assertIsNone(restored.take_desktop());self.assertEqual(self.s.path.stat().st_mode&0o777,0o600)
+ def test_ready_update_cannot_start_a_new_discovery_cycle(self):
+  self.s.claim();self.s.attach('c'*32);self.s.finish({'id':'c'*32,'phase':'apply','status':'Lista para aplicar'})
+  self.now+=2*INTERVAL;self.assertEqual(self.s.state['ready_id'],'c'*32);self.assertFalse(self.s.due(IDLE_SECONDS,True,'online'));self.assertFalse(self.s.claim())
+  self.s.finish({'id':'c'*32,'phase':'done','status':'Completado','application':{'backup':'saved'}});self.assertIsNone(self.s.state['ready_id']);self.assertIsNone(self.s.state['cycle_id'])

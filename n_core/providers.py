@@ -140,7 +140,9 @@ class GroqFree(Router):
     def reject_format(self,model):super().reject_format(model.removeprefix('Groq · '))
 
 class Connections:
-    def __init__(self,root,emit=None):
+    def __init__(self,root,emit=None,budget=None,low_priority=False):
+        from n_core.request_budget import RequestBudget
+        self.budget=budget or RequestBudget();self.low_priority=low_priority is True
         self.root=Path(root);self.web=Web(self.root,mode=self.mode);self.ollama=LocalOllama(root,emit=emit);self.openrouter=Router(root,emit=emit);self.groq=GroqFree(root,emit=emit);self.local=threading.local();self.emit=emit or (lambda text:None)
     def mode(self):
         path=self.root/'config/ai_mode'
@@ -165,7 +167,13 @@ class Connections:
             except Unavailable as error:errors.append(str(error))
         if not names:raise Unavailable(' · '.join(errors))
         return names
+    def background(self,emit=None):return Connections(self.root,emit=emit,budget=self.budget,low_priority=True)
     def complete(self,messages,cancel=None,max_tokens=1200):
+        cancel=cancel or threading.Event()
+        with self.budget.slot(self.low_priority,cancel):
+            if self.low_priority and self.mode()!='online':raise Unavailable('La revisión de fondo solo usa IA gratuita en línea; se conserva el modo elegido.')
+            return self._complete(messages,cancel,max_tokens)
+    def _complete(self,messages,cancel=None,max_tokens=1200):
         mode=self.mode();web=self.web.enabled()
         status='ESTADO REAL DE LA APLICACIÓN: IA '+('local en Ollama' if mode=='local' else 'en línea, con rutas gratuitas configuradas')+'; consultas web '+('habilitadas' if web else 'desactivadas')+'. No afirmes haber buscado o actuado sin recibos. El modelo exacto se muestra en el estado de N al responder.'
         rows=[dict(row) for row in messages]
