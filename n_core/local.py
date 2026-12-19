@@ -1,7 +1,6 @@
 """Ollama local opcional: sin claves, descargas, GPU ni respaldo remoto implícito."""
 import json,re,threading,time,urllib.request
 from n_core.router import Router,NoRedirect,Unavailable,Cancelled,redact
-from n_core import groq_tools
 from n_core.web import Web
 
 class LocalOllama(Router):
@@ -49,21 +48,13 @@ class LocalOllama(Router):
         if cancel.is_set():raise Cancelled('Trabajo detenido.')
         clean=[{'role':m['role'],'content':redact(m['content'])} for m in messages if m['role'] in ('system','user','assistant')]
         native=any('HERRAMIENTAS REALES' in m['content'] for m in clean if m['role']=='system')
-        wire=groq_tools.messages(clean) if native else clean
-        if native:
-            names_by_id={};converted=[]
-            for message in wire:
-                row=dict(message)
-                if row.get('tool_calls'):
-                    calls=[]
-                    for call in row['tool_calls']:
-                        fn=call['function'];names_by_id[call['id']]=fn['name'];calls.append({'function':{'name':fn['name'],'arguments':json.loads(fn['arguments'])}})
-                    row['tool_calls']=calls;row['content']=row.get('content') or ''
-                if row['role']=='tool':row['tool_name']=names_by_id.get(row.pop('tool_call_id',''),'')
-                converted.append(row)
-            wire=converted
         web_allowed=Web(self.root,mode=lambda:'local').enabled()
-        tools=[tool for tool in groq_tools.definitions() if web_allowed or tool['function']['name'] not in ('web_search','web_read')] if native else []
+        schema=None
+        if native:
+            from n_core.local_protocol import prepare
+            wire,schema=prepare(clean,web_allowed)
+        else:wire=clean
+        tools=[]
         # Presupuesto conservador de contexto, incluidas las funciones; no truncar instrucciones.
         size=len(json.dumps(wire,ensure_ascii=False).encode())+(len(json.dumps(tools,ensure_ascii=False).encode()) if tools else 0)
         context=self.context_size();available=context-512-(size+2)//3;output=min(max(1,int(max_tokens)),1600,available)
@@ -79,7 +70,7 @@ class LocalOllama(Router):
             callback=getattr(self.route_local,'callback',None)
             if callback:callback('Local · '+name)
             payload={'model':name,'messages':wire,'stream':False,'think':False,'truncate':False,'keep_alive':'30s','options':{'num_ctx':context,'num_predict':output,'num_thread':2,'num_gpu':0,'temperature':0.2}}
-            if native:payload['tools']=tools
+            if native:payload['format']=schema;payload['options']['temperature']=0
             elif any('SOLO JSON' in m['content'] for m in clean if m['role']=='system'):payload['format']='json'
             try:data=self.transport('http://127.0.0.1:11434/api/chat',payload)
             except Exception:raise Unavailable('Ollama no pudo responder. Revisa el modelo local o cambia a IA en línea; N no cambiará de modo por su cuenta.') from None
@@ -87,17 +78,7 @@ class LocalOllama(Router):
             if isinstance(data,dict) and isinstance(data.get('prompt_eval_count'),int) and data['prompt_eval_count']>context-output-128:
                 raise Unavailable('El contexto local está demasiado cerca del límite. Reduce la solicitud; no se ejecutó ninguna orden del modelo.')
             message=data.get('message',{}) if isinstance(data,dict) else {}
-            try:
-                if native and message.get('tool_calls'):
-                    calls=[]
-                    for call in message['tool_calls']:
-                        fn=call.get('function',{});args=fn.get('arguments',{})
-                        if fn.get('name') not in {tool['function']['name'] for tool in tools}:raise ValueError('Función local no permitida')
-                        calls.append({'function':{'name':fn['name'],'arguments':json.dumps(args) if isinstance(args,dict) else args}})
-                    text=groq_tools.reply({'tool_calls':calls},validate=False)
-                else:text=message.get('content')
-            except (ValueError,TypeError,KeyError) as error:
-                text=json.dumps({'action':'invalid_native_request','reason':str(error)[:300]},ensure_ascii=False)
+            text=message.get('content')
             if not isinstance(text,str) or not text.strip() or not data.get('done') or data.get('done_reason') not in (None,'stop'):
                 raise Unavailable('El modelo local devolvió una respuesta incompleta. Reduce el encargo o elige IA en línea.')
             return redact(text),'Local · '+name

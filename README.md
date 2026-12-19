@@ -86,3 +86,14 @@ xvfb-run -a python3 -m unittest discover -s tests
 Si un equipo autónomo de proyecto recibe una fecha de disponibilidad válida, queda en **Esperando cuota**. N no hace consultas mientras espera y usa la misma cola ligera de la ventana para comprobar la hora. Puede continuar automáticamente hasta tres veces diferidas, manteniendo el modo de IA, la carpeta original y los recibos. No programa una espera para credenciales incorrectas, importes inesperados, errores sin plazo conocido ni encargos que agotaron su reparación sin resolver sus comprobaciones.
 
 **Cancelar espera** desactiva esa continuación y conserva los cambios. Desmarcar Autónomo, cambiar de proyecto o reemplazar el equipo también cancela la espera del equipo anterior. Si se cierra N mientras espera, al volver a abrirlo recupera un trabajo autorizado pendiente; no ejecuta nada mientras está cerrado. Si cambió el modo, la carpeta o el objetivo, no continúa por su cuenta. Puedes elegir Reanudar pendientes para continuar explícitamente con el modo nuevo. Las cuotas y límites siguen aplicándose: no se crean cuentas ni se compran créditos para evitarlos.
+
+
+## Automejora pequeña y comprobada
+
+En Cómo usar N → Mejorar N y ver aprendizaje puedes escribir un objetivo concreto. Se prepara un solo encargo, con hasta dos archivos y un puesto de trabajo. La suite completa es obligatoria; no se descartan criterios para hacerla caber. La copia, las pruebas protegidas, la revisión del cambio y el respaldo se conservan.
+
+`read_symbol` permite leer una función, clase o método y editar con el hash del archivo completo, sin reenviar todo el módulo. El estado conserva hasta dos lecturas actuales de archivos propios y evita releer sin cambios un extracto completo que ya está disponible. Los cambios externos invalidan el contenido conservado. Tres sustituciones sin coincidencia detienen ese intento sin cambiar archivos.
+
+El modo Ollama usa un [esquema JSON de salida](https://docs.ollama.com/capabilities/structured-outputs) y un contexto actual sin repetir todos los intercambios. Se conservan CPU con dos hilos, cero GPU, una inferencia a la vez y liberación tras la pausa. El esquema no concede permisos: las acciones siguen pasando por la validación y autorización de N. Los modelos locales muy pequeños aún pueden fallar al programar; para poco consumo de esta computadora y mejoras de código se conserva la IA gratuita en línea. No se cambia de modo automáticamente.
+
+Véase el informe de las pruebas reales de automejora del 19 de diciembre de 2026 en `docs/AUTOMEJORA_2026-12-19.md`.

@@ -19,7 +19,7 @@ class TestFreeConnections(unittest.TestCase):
    calls.append((url,payload));return {'model':payload['model'],'choices':[{'message':{'content':'{"final":"ok"}'},'finish_reason':'stop'}]}
   r=GroqFree(self.root,transport=transport);out=r.complete([{'role':'system','content':'HERRAMIENTAS REALES'}])
   self.assertIn('qwen/qwen3.8-27b',out[1]);url,payload=calls[0]
-  self.assertEqual(url,'https://api.groq.com/openai/v1/chat/completions');self.assertEqual(payload['tool_choice'],'required');self.assertEqual({t['function']['name'] for t in payload['tools']},{'list_files','read_file','write_file','edit_file','run','finish','web_search','web_read'})
+  self.assertEqual(url,'https://api.groq.com/openai/v1/chat/completions');self.assertEqual(payload['tool_choice'],'required');self.assertEqual({t['function']['name'] for t in payload['tools']},{'list_files','read_file','read_symbol','write_file','edit_file','run','finish','web_search','web_read'})
   self.assertEqual(payload['reasoning_effort'],'none');self.assertEqual(payload['reasoning_format'],'hidden');self.assertFalse(payload['parallel_tool_calls']);self.assertEqual(r.models(),list(GROQ_MODELS))
  def test_cost_violation_never_falls_back_to_another_service(self):
   self.enable();r=Connections(self.root);calls=[]

@@ -21,11 +21,15 @@ class Page(HTMLParser):
 
 def target(url):
  if not isinstance(url,str) or len(url)>2000 or any(c in url for c in '\r\n\0'):raise Unavailable('URL no válida.')
- row=urlsplit(url)
+ try:row=urlsplit(url)
+ except ValueError:raise Unavailable('URL no válida.') from None
  try:port=row.port or (443 if row.scheme=='https' else 80)
  except ValueError:raise Unavailable('Puerto web no válido.') from None
  if row.scheme not in ('http','https') or not row.hostname or row.username is not None or row.password is not None or port!=(443 if row.scheme=='https' else 80):raise Unavailable('Solo páginas públicas HTTP/HTTPS, sin credenciales ni puertos especiales.')
- host=row.hostname.encode('idna').decode().rstrip('.')
+ try:
+  host=row.hostname.encode('idna').decode().rstrip('.')
+ except UnicodeError:
+  raise Unavailable('Hostname no válido.') from None
  try:addresses=socket.getaddrinfo(host,port,type=socket.SOCK_STREAM)
  except OSError:raise Unavailable('No pude resolver el sitio web.') from None
  ips=list(dict.fromkeys(item[4][0] for item in addresses))

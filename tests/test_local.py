@@ -49,9 +49,9 @@ class TestLocalMode(unittest.TestCase):
   calls=[]
   def transport(url,payload=None,key=None):
    if payload is None:return {'models':[{'name':'tiny','size':100}]}
-   calls.append(payload);return {'message':{'content':'','tool_calls':[{'function':{'name':'write_file','arguments':{'path':'hola.txt','content':'hola','expected_sha256':'missing'}}}]},'done':True,'done_reason':'stop','prompt_eval_count':1000}
+   calls.append(payload);return {'message':{'content':json.dumps({'action':'write_file','path':'hola.txt','content':'hola','expected_sha256':'missing'})},'done':True,'done_reason':'stop','prompt_eval_count':1000}
   router=LocalOllama(self.root,transport=transport);text,model=router.complete([{'role':'system','content':'HERRAMIENTAS REALES'},{'role':'user','content':'Escribir hola.txt'}])
-  self.assertEqual(json.loads(text)['action'],'write_file');self.assertIn('edit_file',{t['function']['name'] for t in calls[0]['tools']});self.assertNotIn('web_read',{t['function']['name'] for t in calls[0]['tools']});self.assertNotIn('format',calls[0]);self.assertEqual(calls[0]['options']['num_gpu'],0)
+  self.assertEqual(json.loads(text)['action'],'write_file');self.assertIn('edit_file',json.dumps(calls[0]['format']));self.assertNotIn('web_read',json.dumps(calls[0]['format']));self.assertNotIn('tools',calls[0]);self.assertEqual(calls[0]['options']['num_gpu'],0)
 
  def test_long_context_is_explicit_and_invalid_context_is_blocked(self):
   (self.root/'config/ollama_context').write_text('8192');sent=[];router=LocalOllama(self.root,transport=self.transport(sent));router.complete([{'role':'user','content':'Hola'}],max_tokens=16)

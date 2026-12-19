@@ -246,7 +246,7 @@ class App:
         if not goal:return self.status.set('Primero escribe qué quieres conseguir.')
         if self.job and not messagebox.askyesno('Preparar otro equipo','El trabajo actual está guardado. ¿Preparar un equipo nuevo?',parent=self.window):return
         self.cancel_waiting()
-        self.launch(lambda cancel:self.coordinator.prepare(goal,cancel),'prepared')
+        self.launch(lambda cancel:self.coordinator.prepare(goal,cancel,focused=True) if self.self_improvement_id else self.coordinator.prepare(goal,cancel),'prepared')
     def run_team(self):
         if not self.job or self.busy:return
         if self.job['status']=='Completado' and all(t['status']=='Completada' for t in self.job['tasks']):
@@ -360,8 +360,13 @@ class App:
         tk.Label(dialog,text='MEJORAR N CON PRUEBAS',bg=PANEL,fg=ACCENT,font=('DejaVu Sans Mono',13,'bold')).pack(anchor='w',padx=16,pady=12)
         facts=self.store.lesson_summary()
         tk.Label(dialog,text='Aprendizaje verificado: '+str(facts['verified_jobs'])+' trabajos, '+str(facts['checks'])+' comprobaciones aprobadas.\nN conserva métricas de los resultados y las usa como contexto en ese proyecto.\nNo entrena el modelo ni cambia sus permisos.\n\nLas mejoras de código se preparan en una copia sin claves ni datos privados.\nAntes de aplicarlas, N ejecuta las pruebas originales y las de la copia\nen aislamiento. Podrás revisar los cambios y aplicarlos con respaldo.'+('\n\nPatrones aprendidos:\n'+'\n'.join('• '+line for line in facts.get('lessons',[])) if facts.get('lessons') else ''),justify='left',bg=PANEL,fg=INK,wraplength=650).pack(anchor='w',padx=16,pady=8)
+        tk.Label(dialog,text='¿Qué quieres que mejore? Una mejora pequeña por vez reduce consumo y errores.',bg=PANEL,fg=SOFT).pack(anchor='w',padx=16,pady=(8,0))
+        request=self.text(dialog,height=3,width=70);request.pack(fill='x',padx=16,pady=8)
+        request.insert('1.0','Encuentra y corrige un caso límite real en un módulo pequeño de N; añade una prueba que lo reproduzca. Si no encuentras un fallo fundamentado, informa el pendiente sin inventar una mejora.')
         def create():
             if self.busy:return
+            requested=request.get('1.0','end').strip()
+            if not requested or len(requested)>2500:return self.status.set('Describe una mejora concreta en menos de 2500 caracteres.')
             try:
                 made=manager.create()
                 draft=self.goal.get('1.0','end').strip()
@@ -371,10 +376,11 @@ class App:
                 workspace=Workspace(made['workspace'],self.project)
                 if self.workspace:self.workspace.close()
                 self.workspace=workspace;self.project_label.set('Mejora de N en copia: '+made['workspace']);self.job=None;self.table.delete(*self.table.get_children());self.history.clear()
-                goal='Revisa esta copia de N y mejora su claridad o eficiencia con cambios pequeños y comprobables. Propón de dos a cuatro encargos independientes, con módulos distintos y pruebas. Conserva las interfaces, límites de recursos, validaciones, autorizaciones, protección de archivos privados y selección explícita local/en línea. No cambies modos, credenciales, permisos ni presupuestos. Cada encargo declara archivos y comandos de prueba. Si no encuentras una mejora fundamentada, entrega un informe Markdown y no inventes métricas. No instales dependencias. Después se ejecutarán también las pruebas originales de N como referencia protegida.'
+                modules=', '.join(str(path.relative_to(Path(made['workspace']))) for path in sorted((Path(made['workspace'])/'n_core').glob('*.py')))
+                goal='AUTOMEJORA PEQUEÑA DE N. Petición: '+requested+'\nPrepara un solo encargo, máximo dos archivos: un módulo y una prueba nueva. Lee el código antes de cambiarlo; usa read_symbol para funciones si basta. Conserva interfaces, límites, autorizaciones, credenciales, permisos y selección explícita local/en línea. No modifiques pruebas existentes ni debilites comprobaciones. No instales dependencias. Se verificarán las pruebas originales como referencia protegida y las de la copia antes de revisar y aplicar. Módulos disponibles: '+modules
                 self.goal.configure(state='normal');self.goal.delete('1.0','end');self.goal.insert('1.0',goal);self.goal_mode(True);self.controls();self.tabs.select(1);dialog.destroy()
                 if self.help_window is not None:self.help_window.destroy();self.help_window=None
-                self.self_improvement_id=made['id'];self.auto_start_improvement=bool(self.autonomous.get());self.status.set('Copia lista; preparando la mejora. El trabajo anterior está guardado.');self.prepare_team()
+                self.workers.set('1');self.self_improvement_id=made['id'];self.auto_start_improvement=bool(self.autonomous.get());self.status.set('Copia lista; preparando la mejora. El trabajo anterior está guardado.');self.prepare_team()
             except (ToolError,OSError,ValueError) as error:self.status.set(str(error))
         self.button(dialog,'Preparar mejora de N en copia',create).pack(anchor='w',padx=16,pady=8)
         if session:
